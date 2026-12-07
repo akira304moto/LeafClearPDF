@@ -1,0 +1,12 @@
+.DS_Store
+build/
+Legacy/
+测试用例/
+Tests/snapshots/
+App/Image.jpeg
+App/Models/PPDocLayoutV3.mlmodelc/
+TEST_REPORT.md
+QA_SPEC_AND_PARITY.md
+*.xcuserstate
+.swiftpm/
+.build/
