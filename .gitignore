@@ -1,0 +1,11 @@
+.DS_Store
+build/
+Legacy/
+测试用例/
+Tests/snapshots/
+App/Image.jpeg
+*.xcuserstate
+.swiftpm/
+.build/
+TEST_REPORT.md
+QA_SPEC_AND_PARITY.md
