@@ -14,8 +14,8 @@ struct OCRTextBox: Codable, Equatable {
 }
 
 /// Apple Neural Engine (ANE) intelligence:
-/// 1. `PP-DocLayoutV3` CoreML FP16 model (bundled, zero runtime download) for true document layout
-///    detection (`image`, `chart`, `seal`, `header_image`, `footer_image` vs `text`/`title`/`footnote`).
+/// 1. `PP-DocLayoutV4` CoreML FP16 model for document layout detection
+///    (`image`, `chart`, `seal`, plus shaded callout boxes vs `text`/`title`/`caption`).
 /// 2. Native macOS Vision `VNRecognizeTextRequest` for CJK + English OCR (PDF invisible text layer & TXT export).
 enum VisionIntelligence {
     private static let modelLock = NSLock()
@@ -23,7 +23,7 @@ enum VisionIntelligence {
     private static var cachedLayoutModel: MLModel?
     private static var didAttemptLoadModel = false
 
-    // PP-DocLayoutV3 25-class visual/graphic indices to protect as image regions in mixed-layout mode:
+    // PP-DocLayoutV4 25-class visual/graphic indices to protect as image regions in mixed-layout mode:
     // 3: chart, 14: image, 20: seal (excludes header_image/footer_image decorative marks)
     private static let graphicClassIDs: Set<Int> = [3, 14, 20]
 
@@ -35,25 +35,44 @@ enum VisionIntelligence {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     }
 
+    private static func layoutModelCandidates() -> [URL] {
+        let root = projectRootURL()
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let raw: [URL?] = [
+            ModelManager.layoutModelURL,
+            Bundle.main.url(forResource: "PPDocLayoutV4", withExtension: "mlmodelc"),
+            Bundle.main.url(forResource: "PPDocLayoutV4", withExtension: "mlpackage"),
+            root.appendingPathComponent("App/Models/PPDocLayoutV4.mlmodelc"),
+            root.appendingPathComponent("App/Models/PPDocLayoutV4.mlpackage"),
+            cwd.appendingPathComponent("App/Models/PPDocLayoutV4.mlmodelc"),
+            cwd.appendingPathComponent("App/Models/PPDocLayoutV4.mlpackage")
+        ]
+        return raw.compactMap { $0 }
+    }
+
+    /// Returns the URL of the available PP-DocLayoutV4 model if installed.
+    static var activeLayoutModelURL: URL? {
+        for candidate in layoutModelCandidates() {
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    /// Human-readable version label of the active layout model (`PP-DocLayoutV4`).
+    static var activeLayoutModelLabel: String? {
+        guard activeLayoutModelURL != nil else { return nil }
+        return "PP-DocLayoutV4"
+    }
+
     private static func loadLayoutModel() -> MLModel? {
         modelLock.lock()
         defer { modelLock.unlock() }
         if didAttemptLoadModel { return cachedLayoutModel }
         didAttemptLoadModel = true
 
-        let root = projectRootURL()
-        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        let candidates: [URL?] = [
-            ModelManager.layoutModelURL,
-            Bundle.main.url(forResource: "PPDocLayoutV3", withExtension: "mlmodelc"),
-            Bundle.main.url(forResource: "PPDocLayoutV3", withExtension: "mlpackage"),
-            root.appendingPathComponent("App/Models/PPDocLayoutV3.mlmodelc"),
-            root.appendingPathComponent("App/Models/PPDocLayoutV3.mlpackage"),
-            cwd.appendingPathComponent("App/Models/PPDocLayoutV3.mlmodelc"),
-            cwd.appendingPathComponent("App/Models/PPDocLayoutV3.mlpackage")
-        ]
-
-        for candidate in candidates.compactMap({ $0 }) {
+        for candidate in layoutModelCandidates() {
             guard FileManager.default.fileExists(atPath: candidate.path) else { continue }
             do {
                 let modelURL: URL
@@ -81,7 +100,7 @@ enum VisionIntelligence {
         modelLock.unlock()
     }
 
-    /// Pre-loads the PP-DocLayoutV3 CoreML model on a background queue at app launch if installed.
+    /// Pre-loads the PP-DocLayoutV4 CoreML model on a background queue at app launch if installed.
     static func warmUpInBackground() {
         guard isDocLayoutModelAvailable else { return }
         DispatchQueue.global(qos: .utility).async {
@@ -90,17 +109,7 @@ enum VisionIntelligence {
     }
 
     static var isDocLayoutModelAvailable: Bool {
-        if ModelManager.shared.isInstalledInAppSupport {
-            return true
-        }
-        if Bundle.main.url(forResource: "PPDocLayoutV3", withExtension: "mlmodelc") != nil {
-            return true
-        }
-        let rootPath = projectRootURL().appendingPathComponent("App/Models/PPDocLayoutV3.mlmodelc").path
-        if FileManager.default.fileExists(atPath: rootPath) { return true }
-        let cwdPath = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("App/Models/PPDocLayoutV3.mlmodelc").path
-        return FileManager.default.fileExists(atPath: cwdPath)
+        activeLayoutModelURL != nil
     }
 
     /// Transitive reading-order sort (strict weak ordering -> row bucketing -> left-to-right per row).
@@ -252,11 +261,9 @@ enum VisionIntelligence {
         return outputLines.joined(separator: "\n")
     }
 
-    /// Runs PP-DocLayoutV3 CoreML (ANE + GPU) directly on a page image to detect graphic/illustration regions
-    /// (`image`, `chart`, `seal`, `header_image`, `footer_image`).
-    private static func detectWithPPDocLayoutV3(cgImage: CGImage, scoreThreshold: Float = 0.50) -> [NormalizedRect]? {
-        guard let model = loadLayoutModel() else { return nil }
-
+    /// Runs PP-DocLayoutV4 CoreML on ANE/GPU from a `CGImage` by resampling once to `800×800` RGBA.
+    private static func detectWithPPDocLayout(cgImage: CGImage, scoreThreshold: Float = 0.50) -> [NormalizedRect]? {
+        guard loadLayoutModel() != nil else { return nil }
         let sz = 800
         var rgba = [UInt8](repeating: 255, count: sz * sz * 4)
         let cs = CGColorSpaceCreateDeviceRGB()
@@ -271,8 +278,18 @@ enum VisionIntelligence {
         ) else { return nil }
         ctx.interpolationQuality = .high
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sz, height: sz))
+        return detectWithPPDocLayout(rgba800: rgba, scoreThreshold: scoreThreshold)
+    }
 
-        guard let arr = try? MLMultiArray(shape: [1, 3, 800, 800], dataType: .float16) else { return nil }
+    /// Runs PP-DocLayoutV4 CoreML on ANE/GPU directly from an `800×800` `[UInt8]` RGBA (`noneSkipLast`) buffer.
+    /// Post-processing: 1) class & min-size filter, 2) text-blocker edge clip, 3) pixel edge snap, 4) NMS dedup.
+    private static func detectWithPPDocLayout(rgba800 rgba: [UInt8], scoreThreshold: Float = 0.50) -> [NormalizedRect]? {
+        let sz = 800
+        guard rgba.count >= sz * sz * 4, let model = loadLayoutModel() else { return nil }
+
+        let preferredType = model.modelDescription.inputDescriptionsByName["pixel_values"]?.multiArrayConstraint?.dataType ?? .float32
+        let arrType: MLMultiArrayDataType = (preferredType == .float16) ? .float16 : .float32
+        guard let arr = try? MLMultiArray(shape: [1, 3, 800, 800], dataType: arrType) else { return nil }
         let inStrides = arr.strides.map(\.intValue)
         let chStride = inStrides.count >= 2 ? inStrides[1] : (sz * sz)
         let rowStride = inStrides.count >= 3 ? inStrides[2] : sz
@@ -318,15 +335,27 @@ enum VisionIntelligence {
                     let ptr = base.bindMemory(to: Float.self, capacity: rawBuf.count / MemoryLayout<Float>.stride)
                     byteToFloat32LUT.withUnsafeBufferPointer { lutBuf in
                         guard let lut = lutBuf.baseAddress else { return }
-                        for y in 0..<sz {
-                            let yOff = y * rowStride
-                            let srcRow = y * sz * 4
-                            for x in 0..<sz {
-                                let b = srcRow + x * 4
-                                let xy = yOff + x * colStride
-                                ptr[xy] = lut[Int(src[b])]
-                                ptr[chStride + xy] = lut[Int(src[b + 1])]
-                                ptr[chStride * 2 + xy] = lut[Int(src[b + 2])]
+                        if colStride == 1 && rowStride == sz {
+                            let p0 = ptr
+                            let p1 = ptr + chStride
+                            let p2 = ptr + chStride * 2
+                            for i in 0..<plane {
+                                let b = i * 4
+                                p0[i] = lut[Int(src[b])]
+                                p1[i] = lut[Int(src[b + 1])]
+                                p2[i] = lut[Int(src[b + 2])]
+                            }
+                        } else {
+                            for y in 0..<sz {
+                                let yOff = y * rowStride
+                                let srcRow = y * sz * 4
+                                for x in 0..<sz {
+                                    let b = srcRow + x * 4
+                                    let xy = yOff + x * colStride
+                                    ptr[xy] = lut[Int(src[b])]
+                                    ptr[chStride + xy] = lut[Int(src[b + 1])]
+                                    ptr[chStride * 2 + xy] = lut[Int(src[b + 2])]
+                                }
                             }
                         }
                     }
@@ -352,15 +381,17 @@ enum VisionIntelligence {
         let numClasses = logits.shape.count >= 3 ? logits.shape[2].intValue : 25
         guard numQueries > 0 && numClasses > 0 else { return nil }
 
-        // PP-DocLayoutV3 25-class taxonomy:
+        // PP-DocLayoutV4 25-class taxonomy:
         //   Graphic: 3 (chart), 14 (image), 20 (seal)
-        //   Shaded-box candidate: 21 (table — included ONLY if interior background is shaded/colored, not white-paper tables)
+        //   Shaded-callout-capable classes: 0 (abstract), 2 (aside_text), 4 (content),
+        //     17 (paragraph_title), 21 (table), 22 (text)
         //   Text/caption blockers: 0 (abstract), 2 (aside_text), 4 (content), 6 (doc_title),
         //     7 (figure_title), 8 (footer), 10 (footnote), 12 (header), 17 (paragraph_title),
-        //     18 (reference), 19 (reference_content), 22 (text), 23 (vision_footnote), 24 (caption)
+        //     18 (reference), 19 (reference_content), 22 (text), 23 (vertical_text), 24 (vision_footnote)
         let textBlockerIDs: Set<Int> = [0, 2, 4, 6, 7, 8, 10, 12, 17, 18, 19, 22, 23, 24]
+        let shadedCandidateIDs: Set<Int> = [0, 2, 4, 17, 21, 22]
 
-        // Estimate paper luminance peak P (5-bin mode on 100..255, sampled every 2px) once for both shading check & edge snap
+        // Estimate paper luminance peak P (5-bin mode on 100..255, sampled every 2px)
         var hist = [Int](repeating: 0, count: 256)
         var pySample = 0
         while pySample < sz {
@@ -381,36 +412,36 @@ enum VisionIntelligence {
             if m > bestMode { bestMode = m; paperPeak = k }
         }
 
+        // Checks whether a box sits on a genuinely shaded / tinted background (e.g., gray/colored callout card
+        // or shaded table) rather than white paper text, matching RegionDetector's shaded-box protection.
         func isShadedBackground(_ rect: NormalizedRect) -> Bool {
-            let x0 = max(0, min(sz - 2, Int((rect.x * Double(sz)).rounded(.down))))
-            let y0 = max(0, min(sz - 2, Int((rect.y * Double(sz)).rounded(.down))))
-            let x1 = max(x0 + 1, min(sz - 1, Int(((rect.x + rect.w) * Double(sz)).rounded(.up))))
-            let y1 = max(y0 + 1, min(sz - 1, Int(((rect.y + rect.h) * Double(sz)).rounded(.up))))
-            var total = 0
+            let x0 = max(0, min(sz - 1, Int((rect.x * Double(sz)).rounded(.down))))
+            let y0 = max(0, min(sz - 1, Int((rect.y * Double(sz)).rounded(.down))))
+            let x1 = max(x0 + 1, min(sz, Int(((rect.x + rect.w) * Double(sz)).rounded(.up))))
+            let y1 = max(y0 + 1, min(sz, Int(((rect.y + rect.h) * Double(sz)).rounded(.up))))
+            let shadeThr = paperPeak - 16
             var shaded = 0
-            let lumThr = paperPeak - 16
-            var y = y0
-            while y <= y1 {
-                var x = x0
-                while x <= x1 {
-                    let idx = (y * sz + x) * 4
+            var total = 0
+            let step = max(1, min(3, min(x1 - x0, y1 - y0) / 12))
+            var py = y0
+            while py < y1 {
+                var px = x0
+                while px < x1 {
+                    let idx = (py * sz + px) * 4
                     let r = Int(rgba[idx]), g = Int(rgba[idx + 1]), b = Int(rgba[idx + 2])
                     let lum = (r * 77 + g * 150 + b * 29) >> 8
                     let chroma = abs(r - g) + abs(g - b)
-                    if (lum < lumThr && lum > 80) || chroma > 35 {
-                        shaded += 1
-                    }
+                    if lum < shadeThr || chroma > 35 { shaded += 1 }
                     total += 1
-                    x += 2
+                    px += step
                 }
-                y += 2
+                py += step
             }
-            guard total >= 32 else { return false }
-            return Double(shaded) / Double(total) >= 0.45
+            return total > 0 && Double(shaded) / Double(total) >= 0.55
         }
 
         // Safely read ANE/IOSurface-backed MLMultiArrays via withUnsafeBytes (never raw dataPointer)
-        var detections: [(rect: NormalizedRect, score: Float, isShadedBox: Bool)] = []
+        var detections: [(rect: NormalizedRect, score: Float, isShaded: Bool)] = []
         var textBlockers: [NormalizedRect] = []
 
         logits.withUnsafeBytes { lRaw in
@@ -492,131 +523,101 @@ enum VisionIntelligence {
                     let y1 = max(0.0, min(1.0, cy + bh * 0.5))
                     let rw = x1 - x0
                     let rh = y1 - y0
+                    let rect = NormalizedRect(x: x0, y: y0, w: rw, h: rh)
+
+                    if shadedCandidateIDs.contains(bestC) && prob >= 0.45 && rw >= 0.05 && rh >= 0.015 {
+                        if isShadedBackground(rect) {
+                            detections.append((rect, prob, true))
+                            continue
+                        }
+                    }
 
                     if textBlockerIDs.contains(bestC) && prob >= 0.45 && rw >= 0.02 && rh >= 0.01 {
-                        textBlockers.append(NormalizedRect(x: x0, y: y0, w: rw, h: rh))
+                        textBlockers.append(rect)
                         continue
                     }
 
-                    let isGraphic = graphicClassIDs.contains(bestC) && prob >= scoreThreshold
-                    let isTableCandidate = (bestC == 21) && prob >= 0.45
-                    guard isGraphic || isTableCandidate else { continue }
+                    guard graphicClassIDs.contains(bestC) && prob >= scoreThreshold else { continue }
                     guard rw >= 0.025 && rh >= 0.025 && (rw * rh) >= 0.0015 else { continue }
-                    let box = NormalizedRect(x: x0, y: y0, w: rw, h: rh)
-                    if isTableCandidate {
-                        guard isShadedBackground(box) else { continue }
-                        detections.append((box, prob, true))
-                    } else {
-                        detections.append((box, prob, false))
-                    }
+                    detections.append((rect, prob, false))
                 }
             }
         }
 
-        // 1. Deduplicate heavily overlapping / contained detections
+        // 1. Snap/expand shaded callout boxes to their full background card boundary, and clip/snap graphic boxes
         detections.sort { $0.score > $1.score }
-        var kept: [(rect: NormalizedRect, isShadedBox: Bool)] = []
+        var refinedCandidates: [(rect: NormalizedRect, isShaded: Bool)] = []
+        refinedCandidates.reserveCapacity(detections.count)
         for det in detections {
-            let r = det.rect
-            var mergedIntoExisting = false
-            for i in 0..<kept.count {
-                let k = kept[i].rect
-                let ix0 = max(r.x, k.x)
-                let iy0 = max(r.y, k.y)
-                let ix1 = min(r.x + r.w, k.x + k.w)
-                let iy1 = min(r.y + r.h, k.y + k.h)
-                if ix1 > ix0 && iy1 > iy0 {
-                    let inter = (ix1 - ix0) * (iy1 - iy0)
-                    let areaR = max(1e-6, r.w * r.h)
-                    let areaK = max(1e-6, k.w * k.h)
-                    let iou = inter / (areaR + areaK - inter)
-                    let contain = inter / min(areaR, areaK)
-                    if iou >= 0.35 || contain >= 0.72 {
-                        let ux0 = min(r.x, k.x)
-                        let uy0 = min(r.y, k.y)
-                        let ux1 = max(r.x + r.w, k.x + k.w)
-                        let uy1 = max(r.y + r.h, k.y + k.h)
-                        kept[i] = (NormalizedRect(x: ux0, y: uy0, w: ux1 - ux0, h: uy1 - uy0), kept[i].isShadedBox || det.isShadedBox)
-                        mergedIntoExisting = true
-                        break
-                    }
+            if det.isShaded {
+                let snapped = snapBoxToPixelEdges(
+                    det.rect,
+                    rgba: rgba,
+                    width: sz,
+                    height: sz,
+                    paperPeak: paperPeak,
+                    textBlockers: textBlockers,
+                    shadedExpand: true
+                )
+                if snapped.w >= 0.05 && snapped.h >= 0.02 && (snapped.w * snapped.h) >= 0.002 {
+                    refinedCandidates.append((snapped, true))
                 }
-            }
-            if !mergedIntoExisting {
-                kept.append((r, det.isShadedBox))
+            } else {
+                let clipped = clipBoxAgainstTextBlockers(det.rect, textBlockers: textBlockers)
+                let snapped = snapBoxToPixelEdges(
+                    clipped,
+                    rgba: rgba,
+                    width: sz,
+                    height: sz,
+                    paperPeak: paperPeak,
+                    textBlockers: textBlockers,
+                    shadedExpand: false
+                )
+                refinedCandidates.append((snapped, false))
             }
         }
 
-        // 2. Text-safe scatter merge (matching RegionDetector.mergeScatter's ~5% gap grouping for multi-panel figures)
-        if kept.count >= 2 {
-            let maxGap = 0.055
-            func rectGap(_ a: NormalizedRect, _ b: NormalizedRect) -> Double {
-                let dx = max(0.0, max(a.x, b.x) - min(a.x + a.w, b.x + b.w))
-                let dy = max(0.0, max(a.y, b.y) - min(a.y + a.h, b.y + b.h))
-                return hypot(dx, dy)
-            }
-            func hasTextInside(_ u: NormalizedRect, excluding a: NormalizedRect, _ b: NormalizedRect) -> Bool {
-                for tb in textBlockers {
-                    let ix0 = max(u.x, tb.x), iy0 = max(u.y, tb.y)
-                    let ix1 = min(u.x + u.w, tb.x + tb.w), iy1 = min(u.y + u.h, tb.y + tb.h)
-                    guard ix1 > ix0 && iy1 > iy0 else { continue }
-                    let tbArea = max(1e-6, tb.w * tb.h)
-                    let interU = (ix1 - ix0) * (iy1 - iy0)
-                    guard interU / tbArea >= 0.35 else { continue }
-                    func overlapFrac(_ r: NormalizedRect) -> Double {
-                        let ox0 = max(r.x, tb.x), oy0 = max(r.y, tb.y)
-                        let ox1 = min(r.x + r.w, tb.x + tb.w), oy1 = min(r.y + r.h, tb.y + tb.h)
-                        guard ox1 > ox0 && oy1 > oy0 else { return 0 }
-                        return ((ox1 - ox0) * (oy1 - oy0)) / tbArea
-                    }
-                    if overlapFrac(a) < 0.5 && overlapFrac(b) < 0.5 {
-                        return true
-                    }
-                }
-                return false
-            }
-
-            var mergedAny = true
-            while mergedAny && kept.count >= 2 {
-                mergedAny = false
-                outer: for i in 0..<kept.count {
-                    for j in (i + 1)..<kept.count {
-                        if kept[i].isShadedBox != kept[j].isShadedBox { continue }
-                        let a = kept[i].rect, b = kept[j].rect
-                        guard rectGap(a, b) <= maxGap else { continue }
-                        let ux0 = min(a.x, b.x), uy0 = min(a.y, b.y)
-                        let ux1 = max(a.x + a.w, b.x + b.w), uy1 = max(a.y + a.h, b.y + b.h)
-                        let u = NormalizedRect(x: ux0, y: uy0, w: ux1 - ux0, h: uy1 - uy0)
-                        if hasTextInside(u, excluding: a, b) { continue }
-                        let vGap = max(0.0, max(a.y, b.y) - min(a.y + a.h, b.y + b.h))
-                        if vGap > 0.025 && a.w > 0.55 && b.w > 0.55 { continue }
-                        let hGap = max(0.0, max(a.x, b.x) - min(a.x + a.w, b.x + b.w))
-                        if hGap > 0.03 && a.h > 0.24 && b.h > 0.24 && a.w > 0.22 && b.w > 0.22 { continue }
-                        kept[i] = (u, kept[i].isShadedBox || kept[j].isShadedBox)
-                        kept.remove(at: j)
-                        mergedAny = true
-                        break outer
+        // 2. Deduplicate overlapping/contained regions (and merge overlapping/touching shaded sub-blocks in one card)
+        var kept: [(rect: NormalizedRect, isShaded: Bool)] = []
+        for cand in refinedCandidates {
+            var r = cand.rect
+            var rShaded = cand.isShaded
+            var merged = true
+            while merged {
+                merged = false
+                for i in 0..<kept.count {
+                    let k = kept[i].rect
+                    let bothShaded = rShaded && kept[i].isShaded
+                    let pad = bothShaded ? 0.008 : 0.0
+                    let ix0 = max(r.x - pad, k.x)
+                    let iy0 = max(r.y - pad, k.y)
+                    let ix1 = min(r.x + r.w + pad, k.x + k.w)
+                    let iy1 = min(r.y + r.h + pad, k.y + k.h)
+                    if ix1 > ix0 && iy1 > iy0 {
+                        let inter = (ix1 - ix0) * (iy1 - iy0)
+                        let areaR = max(1e-6, r.w * r.h)
+                        let areaK = max(1e-6, k.w * k.h)
+                        let iou = inter / (areaR + areaK - inter)
+                        let contain = inter / min(areaR, areaK)
+                        if bothShaded || iou >= 0.35 || contain >= 0.72 {
+                            let ux0 = min(r.x, k.x)
+                            let uy0 = min(r.y, k.y)
+                            let ux1 = max(r.x + r.w, k.x + k.w)
+                            let uy1 = max(r.y + r.h, k.y + k.h)
+                            r = NormalizedRect(x: ux0, y: uy0, w: ux1 - ux0, h: uy1 - uy0)
+                            rShaded = rShaded && kept[i].isShaded
+                            kept.remove(at: i)
+                            merged = true
+                            break
+                        }
                     }
                 }
             }
-        }
-
-        // 3. Clip outer top/bottom edges encroaching on adjacent captions/body text, then snap to pixel edges
-        let refined = kept.map { item -> NormalizedRect in
-            let clipped = clipBoxAgainstTextBlockers(item.rect, textBlockers: textBlockers)
-            return snapBoxToPixelEdges(
-                clipped,
-                rgba: rgba,
-                width: sz,
-                height: sz,
-                paperPeak: paperPeak,
-                allowWideExpand: item.isShadedBox,
-                textBlockers: textBlockers
-            )
+            kept.append((r, rShaded))
         }
 
         // Sort top-to-bottom, left-to-right (strict weak ordering)
-        return sortBoxesReadingOrder(refined, xOf: \.x, yOf: \.y, hOf: \.h, rowFactor: 0.0, minRowTol: 0.05)
+        return sortBoxesReadingOrder(kept.map(\.rect), xOf: \.x, yOf: \.y, hOf: \.h, rowFactor: 0.0, minRowTol: 0.05)
     }
 
     /// Trims a graphic box's top or bottom edge if ANE FP16 quantization causes it to encroach onto an adjacent
@@ -652,7 +653,7 @@ enum VisionIntelligence {
         return NormalizedRect(x: box.x, y: topY, w: box.w, h: botY - topY)
     }
 
-    /// Snaps a coarse neural bounding box tightly onto the actual illustration pixel edges
+    /// Snaps a coarse neural bounding box tightly onto the actual illustration or shaded-card pixel edges
     /// (same paper-luminance & chroma criteria and 0.002 margin as `RegionDetector`).
     private static func snapBoxToPixelEdges(
         _ box: NormalizedRect,
@@ -660,11 +661,12 @@ enum VisionIntelligence {
         width w: Int,
         height h: Int,
         paperPeak P: Int,
-        allowWideExpand: Bool = false,
-        textBlockers: [NormalizedRect] = []
+        textBlockers: [NormalizedRect] = [],
+        shadedExpand: Bool = false
     ) -> NormalizedRect {
         guard w >= 32, h >= 32, rgba.count >= w * h * 4 else { return box }
-        let thr = P - 22
+        let thr = shadedExpand ? (P - 16) : (P - 22)
+        let chromaThr = shadedExpand ? 35 : 40
 
         @inline(__always)
         func isContent(_ px: Int, _ py: Int) -> Bool {
@@ -673,15 +675,15 @@ enum VisionIntelligence {
             let lum = (r * 77 + g * 150 + b * 29) >> 8
             if lum < thr { return true }
             let chroma = abs(r - g) + abs(g - b)
-            return chroma > 40
+            return chroma > chromaThr
         }
 
         var x0 = max(0, min(w - 2, Int((box.x * Double(w)).rounded(.down))))
         var y0 = max(0, min(h - 2, Int((box.y * Double(h)).rounded(.down))))
-        var x1 = max(x0 + 1, min(w - 1, Int(((box.x + box.w) * Double(w)).rounded(.up))))
-        var y1 = max(y0 + 1, min(h - 1, Int(((box.y + box.h) * Double(h)).rounded(.up))))
+        var x1 = max(x0 + 1, min(w - 1, Int(((box.x + box.w) * Double(w)).rounded(.up)) - 1))
+        var y1 = max(y0 + 1, min(h - 1, Int(((box.y + box.h) * Double(h)).rounded(.up)) - 1))
 
-        // Compute vertical hard bounds from adjacent text/caption blockers so Step 2 expansion can never cross them
+        // Hard vertical bounds from adjacent text/caption blockers so outward expansion never crosses text
         var minAllowedY0 = 0
         var maxAllowedY1 = h - 1
         for tb in textBlockers {
@@ -700,10 +702,8 @@ enum VisionIntelligence {
 
         let bw = x1 - x0 + 1
         let bh = y1 - y0 + 1
-        let maxTrimX = max(2, min(bw / 6, w / 25))
-        let maxTrimY = max(2, min(bh / 6, h / 25))
-        let maxExpX = allowWideExpand ? max(2, w / 6) : max(2, w / 45)
-        let maxExpY = allowWideExpand ? max(2, h / 12) : max(2, h / 45)
+        let maxExpX = shadedExpand ? max(8, w / 5) : max(2, w / 45)
+        let maxExpY = shadedExpand ? max(8, h / 5) : max(2, h / 45)
 
         func rowCount(_ py: Int, _ lx: Int, _ rx: Int) -> Int {
             var c = 0
@@ -716,56 +716,99 @@ enum VisionIntelligence {
             return c
         }
 
-        let needRow = max(2, bw / 60)
-        let needCol = max(2, bh / 60)
-        let denseRow = max(3, Int(Double(bw) * 0.12))
-        let denseCol = max(3, Int(Double(bh) * 0.12))
+        let needRow = shadedExpand ? max(3, Int(Double(bw) * 0.15)) : max(2, bw / 60)
+        let needCol = shadedExpand ? max(3, Int(Double(bh) * 0.15)) : max(2, bh / 60)
+        let denseRow = shadedExpand ? max(3, Int(Double(bw) * 0.25)) : max(3, Int(Double(bw) * 0.12))
+        let denseCol = shadedExpand ? max(3, Int(Double(bh) * 0.25)) : max(3, Int(Double(bh) * 0.12))
+        let shrinkNeedRow = max(2, bw / 100)
+        let shrinkNeedCol = max(2, bh / 100)
+        let maxShrinkX = max(2, min(bw / 4, w / 12))
+        let maxShrinkY = max(2, min(bh / 4, h / 12))
+        let gapBridge = shadedExpand ? 3 : 0
 
-        // 1. Trim loose paper whitespace inward (up to maxTrim)
-        var t = 0
-        while t < maxTrimY && y0 < y1 - 4 && rowCount(y0, x0, x1) < needRow { y0 += 1; t += 1 }
-        t = 0
-        while t < maxTrimY && y1 > y0 + 4 && rowCount(y1, x0, x1) < needRow { y1 -= 1; t += 1 }
-        t = 0
-        while t < maxTrimX && x0 < x1 - 4 && colCount(x0, y0, y1) < needCol { x0 += 1; t += 1 }
-        t = 0
-        while t < maxTrimX && x1 > x0 + 4 && colCount(x1, y0, y1) < needCol { x1 -= 1; t += 1 }
-
-        // 2. If an edge still sits on dense illustration/shaded pixels, expand gently until hitting paper or text blocker
+        var adjTop = false, adjBot = false, adjLeft = false, adjRight = false
+        var expTop = false, expBot = false, expLeft = false, expRight = false
+        // Expand gently outward if an edge sits on dense illustration/shaded pixels;
+        // shrink inward if an edge sits on empty white paper so no white border remains outside the figure.
         if rowCount(y0, x0, x1) >= denseRow {
-            var e = 0
-            while e < maxExpY && y0 > minAllowedY0 && rowCount(y0 - 1, x0, x1) >= needRow { y0 -= 1; e += 1 }
+            expTop = true; adjTop = true
+            var e = 0; var whiteRun = 0
+            while e < maxExpY && y0 > minAllowedY0 {
+                if rowCount(y0 - 1, x0, x1) >= needRow { y0 -= 1; e += 1; whiteRun = 0 }
+                else if whiteRun < gapBridge && y0 - 1 > minAllowedY0 { y0 -= 1; e += 1; whiteRun += 1 }
+                else { y0 += whiteRun; break }
+            }
+        } else {
+            var s = 0
+            while s < maxShrinkY && y0 + 1 < y1 && rowCount(y0, x0, x1) < shrinkNeedRow {
+                y0 += 1; s += 1; adjTop = true
+            }
         }
         if rowCount(y1, x0, x1) >= denseRow {
-            var e = 0
-            while e < maxExpY && y1 < maxAllowedY1 && rowCount(y1 + 1, x0, x1) >= needRow { y1 += 1; e += 1 }
+            expBot = true; adjBot = true
+            var e = 0; var whiteRun = 0
+            while e < maxExpY && y1 < maxAllowedY1 {
+                if rowCount(y1 + 1, x0, x1) >= needRow { y1 += 1; e += 1; whiteRun = 0 }
+                else if whiteRun < gapBridge && y1 + 1 < maxAllowedY1 { y1 += 1; e += 1; whiteRun += 1 }
+                else { y1 -= whiteRun; break }
+            }
+        } else {
+            var s = 0
+            while s < maxShrinkY && y1 - 1 > y0 && rowCount(y1, x0, x1) < shrinkNeedRow {
+                y1 -= 1; s += 1; adjBot = true
+            }
         }
         if colCount(x0, y0, y1) >= denseCol {
-            var e = 0
-            while e < maxExpX && x0 > 0 && colCount(x0 - 1, y0, y1) >= needCol { x0 -= 1; e += 1 }
+            expLeft = true; adjLeft = true
+            var e = 0; var whiteRun = 0
+            while e < maxExpX && x0 > 0 {
+                if colCount(x0 - 1, y0, y1) >= needCol { x0 -= 1; e += 1; whiteRun = 0 }
+                else if whiteRun < gapBridge && x0 - 1 > 0 { x0 -= 1; e += 1; whiteRun += 1 }
+                else { x0 += whiteRun; break }
+            }
+        } else {
+            var s = 0
+            while s < maxShrinkX && x0 + 1 < x1 && colCount(x0, y0, y1) < shrinkNeedCol {
+                x0 += 1; s += 1; adjLeft = true
+            }
         }
         if colCount(x1, y0, y1) >= denseCol {
-            var e = 0
-            while e < maxExpX && x1 < w - 1 && colCount(x1 + 1, y0, y1) >= needCol { x1 += 1; e += 1 }
+            expRight = true; adjRight = true
+            var e = 0; var whiteRun = 0
+            while e < maxExpX && x1 < w - 1 {
+                if colCount(x1 + 1, y0, y1) >= needCol { x1 += 1; e += 1; whiteRun = 0 }
+                else if whiteRun < gapBridge && x1 + 1 < w - 1 { x1 += 1; e += 1; whiteRun += 1 }
+                else { x1 -= whiteRun; break }
+            }
+        } else {
+            var s = 0
+            while s < maxShrinkX && x1 - 1 > x0 && colCount(x1, y0, y1) < shrinkNeedCol {
+                x1 -= 1; s += 1; adjRight = true
+            }
         }
 
-        // Apply the exact same tight 0.2% margin as RegionDetector (clamped against textBlockers)
-        let pad = max(1, Int((Double(min(w, h)) * 0.002).rounded()))
-        let fx0 = Double(max(0, x0 - pad)) / Double(w)
-        let fy0 = Double(max(minAllowedY0, y0 - pad)) / Double(h)
-        let fx1 = Double(min(w, x1 + pad + 1)) / Double(w)
-        let fy1 = Double(min(maxAllowedY1 + 1, y1 + pad + 1)) / Double(h)
+        let expPad = 1
+        let fx0 = adjLeft  ? Double(max(0, x0 - (expLeft ? expPad : 0))) / Double(w) : box.x
+        let fy0 = adjTop   ? Double(max(minAllowedY0, y0 - (expTop ? expPad : 0))) / Double(h) : box.y
+        let fx1 = adjRight ? Double(min(w, x1 + (expRight ? expPad : 0) + 1)) / Double(w) : (box.x + box.w)
+        let fy1 = adjBot   ? Double(min(maxAllowedY1 + 1, y1 + (expBot ? expPad : 0) + 1)) / Double(h) : (box.y + box.h)
         return NormalizedRect(x: fx0, y: fy0, w: max(0.01, fx1 - fx0), h: max(0.01, fy1 - fy0))
     }
 
+    /// Direct ANE layout detection from a pre-rasterized `800×800` RGBA buffer (skips 2400px intermediate buffer).
+    /// Returns `nil` if the `PP-DocLayoutV4` CoreML model is unavailable.
+    static func detectImageRegionsANE(rgba800: [UInt8]) -> [NormalizedRect]? {
+        detectWithPPDocLayout(rgba800: rgba800)
+    }
+
     /// ANE document layout detection:
-    /// Primarily runs the bundled `PP-DocLayoutV3` CoreML model on ANE/GPU for accurate figure/chart/seal detection,
+    /// Primarily runs the `PP-DocLayoutV4` CoreML model on ANE/GPU for accurate figure/chart/seal detection,
     /// avoiding unnecessary fallback heuristic work when CoreML succeeds.
     static func detectImageRegionsANE(
         cgImage: CGImage,
         cRegions: @autoclosure () -> [NormalizedRect]
     ) -> [NormalizedRect] {
-        if let docLayoutRegions = detectWithPPDocLayoutV3(cgImage: cgImage) {
+        if let docLayoutRegions = detectWithPPDocLayout(cgImage: cgImage) {
             return docLayoutRegions
         }
 

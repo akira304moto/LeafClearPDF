@@ -663,6 +663,7 @@ final class AppViewModel: ObservableObject {
         o.writeBookmarks = defaultOptions.writeBookmarks
         o.pageRange = defaultOptions.pageRange
         o.hardwareAccel = defaultOptions.hardwareAccel
+        o.aiLayoutDetect = defaultOptions.aiLayoutDetect
         o.embedOCRText = defaultOptions.embedOCRText
         return o
     }
@@ -684,7 +685,20 @@ final class AppViewModel: ObservableObject {
         defaultOptions.writeBookmarks = source.writeBookmarks
         defaultOptions.pageRange = source.pageRange
         defaultOptions.hardwareAccel = source.hardwareAccel
+        defaultOptions.aiLayoutDetect = source.aiLayoutDetect
         defaultOptions.embedOCRText = source.embedOCRText
+    }
+
+    func setLayoutDetectionEngine(useAI: Bool, triggerAnalyze: Bool = true) {
+        defaultOptions.aiLayoutDetect = useAI
+        activeOptions.aiLayoutDetect = useAI
+        for k in pageOverrides.keys {
+            pageOverrides[k]?.aiLayoutDetect = useAI
+        }
+        optionsRevision &+= 1
+        if triggerAnalyze && docInfo != nil && activeOptions.mode == "mono" && activeOptions.mixedLayout && activeOptions.mixedMode == "auto" {
+            analyzeCurrentPage()
+        }
     }
 
     func commitActiveOptionsChange(recordUndo: Bool = true) {
@@ -1007,7 +1021,7 @@ final class AppViewModel: ObservableObject {
                     }
                 }
                 if newRegions.isEmpty {
-                    self.showToast(L10n.t("未检测到插图区（可切换手动框选或调整 ANE 开关）", "No illustrations detected"), kind: .info)
+                    self.showToast(L10n.t("未检测到插图区（可切换手动框选或在重扫菜单切换识别引擎）", "No illustrations detected"), kind: .info)
                 } else {
                     self.showToast(L10n.t("检测到 \(newRegions.count) 个插图区，偏斜 \(String(format: "%.2f°", res.detectedAngle))", "Found \(newRegions.count) regions, skew \(String(format: "%.2f°", res.detectedAngle))"))
                 }

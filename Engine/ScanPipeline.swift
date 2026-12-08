@@ -105,7 +105,7 @@ struct ScanExportOptions: Codable, Equatable {
 
     // Hardware Acceleration & ANE Intelligence
     var hardwareAccel: String = "auto" // "auto" | "metal" | "cpu"
-    var aiLayoutDetect: Bool = true    // 默认开启内置 PP-DocLayoutV3 (ANE) 智能版面识别
+    var aiLayoutDetect: Bool = false   // 默认使用内置启发式算法，可选切换 PP-DocLayoutV4 (ANE) 模型
     var embedOCRText: Bool = false     // ANE Vision OCR 透明可搜索文字层（零模型体积）
 
     // Export settings: dpi == 0 means native embedded image resolution (zero downsampling, matching v35.html)
@@ -161,7 +161,7 @@ struct ScanExportOptions: Codable, Equatable {
         crop = try c.decodeIfPresent(NormalizedRect.self, forKey: .crop)
         protectedRegions = try c.decodeIfPresent([NormalizedRect].self, forKey: .protectedRegions) ?? []
         hardwareAccel = try c.decodeIfPresent(String.self, forKey: .hardwareAccel) ?? "auto"
-        aiLayoutDetect = try c.decodeIfPresent(Bool.self, forKey: .aiLayoutDetect) ?? true
+        aiLayoutDetect = try c.decodeIfPresent(Bool.self, forKey: .aiLayoutDetect) ?? false
         embedOCRText = try c.decodeIfPresent(Bool.self, forKey: .embedOCRText) ?? false
         dpi = try c.decodeIfPresent(Double.self, forKey: .dpi) ?? 0.0
         monoCodec = try c.decodeIfPresent(String.self, forKey: .monoCodec) ?? "jbig2_lossless"

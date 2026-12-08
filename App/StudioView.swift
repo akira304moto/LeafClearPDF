@@ -16,7 +16,7 @@ final class StudioNSView: LeafFlippedView {
     private let stageHost = LeafFlippedView()
     let canvasView = StageCanvasNSView()
     private let emptyStage = LeafFlippedView()
-    private let drawBanner = LeafFlippedView()
+    private let drawBanner = LeafFloatingPillView()
     private let drawBannerIcon = NSImageView()
     private let drawBannerLabel = LeafTheme.makeLabel("", size: LeafMetrics.fontCaption, weight: .medium, color: LeafTheme.textPrimary)
     private let renderingSpinner = NSProgressIndicator()
@@ -187,15 +187,6 @@ final class StudioNSView: LeafFlippedView {
         drawBanner.fillColor = LeafTheme.cardBg
         drawBanner.borderColor = LeafTheme.border
         drawBanner.borderWidth = 0.75
-        drawBanner.cornerRadius = 18
-        drawBanner.wantsLayer = true
-        drawBanner.shadow = {
-            let s = NSShadow()
-            s.shadowBlurRadius = 10
-            s.shadowOffset = NSSize(width: 0, height: -3)
-            s.shadowColor = NSColor.black.withAlphaComponent(0.14)
-            return s
-        }()
 
         drawBannerIcon.translatesAutoresizingMaskIntoConstraints = false
         let doneBtn = LeafTactileButton(title: L10n.t("确定", "Done"), tone: .prominent, height: 24, horizontalPadding: 12) { [weak self] in
@@ -208,13 +199,14 @@ final class StudioNSView: LeafFlippedView {
         row.translatesAutoresizingMaskIntoConstraints = false
         drawBanner.addSubview(row)
 
+        let pad = LeafFloatingPillView.shadowInset
         NSLayoutConstraint.activate([
-            drawBanner.topAnchor.constraint(equalTo: stageHost.topAnchor, constant: 12),
+            drawBanner.topAnchor.constraint(equalTo: stageHost.topAnchor, constant: 12 - pad),
             drawBanner.centerXAnchor.constraint(equalTo: stageHost.centerXAnchor),
-            row.topAnchor.constraint(equalTo: drawBanner.topAnchor, constant: 6),
-            row.bottomAnchor.constraint(equalTo: drawBanner.bottomAnchor, constant: -6),
-            row.leadingAnchor.constraint(equalTo: drawBanner.leadingAnchor, constant: 14),
-            row.trailingAnchor.constraint(equalTo: drawBanner.trailingAnchor, constant: -10)
+            row.topAnchor.constraint(equalTo: drawBanner.topAnchor, constant: pad + 6),
+            row.bottomAnchor.constraint(equalTo: drawBanner.bottomAnchor, constant: -(pad + 6)),
+            row.leadingAnchor.constraint(equalTo: drawBanner.leadingAnchor, constant: pad + 14),
+            row.trailingAnchor.constraint(equalTo: drawBanner.trailingAnchor, constant: -(pad + 10))
         ])
     }
 

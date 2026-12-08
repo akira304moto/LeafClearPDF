@@ -4,13 +4,14 @@ import CoreML
 
 /// Manages optional downloadable CoreML models stored outside the app bundle
 /// under `~/Library/Application Support/LeafClear PDF/Models/`.
-/// Downloads directly from upstream Hugging Face (`hugging-mac/pp-doclayout-v3-coreml`, Apache 2.0).
+/// Downloads the compiled PP-DocLayoutV4 model archive from `Models/` in the GitHub repository (`main`).
 final class ModelManager: NSObject, URLSessionDownloadDelegate {
     static let shared = ModelManager()
     static let didChangeNotification = Notification.Name("LeafClearModelManagerDidChange")
 
-    static let layoutModelName = "PPDocLayoutV3.mlmodelc"
-    static let hfRepoID = "hugging-mac/pp-doclayout-v3-coreml"
+    static let layoutModelName = "PPDocLayoutV4.mlmodelc"
+    static let githubRepo = "akira304moto/LeafClearPDF"
+    static let releaseAssetName = "PPDocLayoutV4-mlmodelc.zip"
 
     static var layoutModelDownloadURL: URL {
         if let raw = Bundle.main.object(forInfoDictionaryKey: "LeafClearLayoutModelURL") as? String,
@@ -19,14 +20,9 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
         }
         var comps = URLComponents()
         comps.scheme = "https"
-        comps.host = "huggingface.co"
-        comps.path = "/\(hfRepoID)"
+        comps.host = "github.com"
+        comps.path = "/\(githubRepo)/raw/main/Models/\(releaseAssetName)"
         return comps.url!
-    }
-
-    struct HFFileEntry: Equatable {
-        let path: String
-        let size: Int64
     }
 
     enum State: Equatable {
@@ -41,18 +37,7 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
     private var _state: State = .notInstalled
     private var session: URLSession?
     private var downloadTask: URLSessionDownloadTask?
-    private var hfDataTask: URLSessionDataTask?
     private var downloadCancelled = false
-
-    // Multi-file Hugging Face download state (guarded by stateLock)
-    private var hfQueue: [HFFileEntry] = []
-    private var hfIndex: Int = 0
-    private var hfBaseResolveURL: URL?
-    private var hfStageDir: URL?
-    private var hfPrefix: String = ""
-    private var hfKind: String = ""
-    private var hfTotalBytes: Int64 = 0
-    private var hfCompletedBytes: Int64 = 0
 
     var state: State {
         stateLock.lock()
@@ -74,8 +59,12 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
         modelsDirectory.appendingPathComponent(layoutModelName, isDirectory: true)
     }
 
+    static var activeInstalledModelURL: URL? {
+        isValidModelDirectory(layoutModelURL) ? layoutModelURL : nil
+    }
+
     var isInstalledInAppSupport: Bool {
-        Self.isValidModelDirectory(Self.layoutModelURL)
+        Self.activeInstalledModelURL != nil
     }
 
     private override init() {
@@ -104,26 +93,12 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
             if busy { return }
         }
 
-        if isInstalledInAppSupport {
-            let bytes = Self.directorySize(at: Self.layoutModelURL)
+        if let activeURL = Self.activeInstalledModelURL {
+            let bytes = Self.directorySize(at: activeURL)
             setState(.installed(sizeBytes: bytes))
         } else {
             setState(.notInstalled)
         }
-    }
-
-    private func resetHFStateLocked() {
-        if let dir = hfStageDir {
-            try? FileManager.default.removeItem(at: dir)
-        }
-        hfQueue = []
-        hfIndex = 0
-        hfBaseResolveURL = nil
-        hfStageDir = nil
-        hfPrefix = ""
-        hfKind = ""
-        hfTotalBytes = 0
-        hfCompletedBytes = 0
     }
 
     func startDownload(from customURL: URL? = nil) {
@@ -137,7 +112,6 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
             return
         }
         downloadCancelled = false
-        resetHFStateLocked()
         stateLock.unlock()
 
         let targetURL = customURL ?? Self.layoutModelDownloadURL
@@ -151,183 +125,26 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
         self.session?.invalidateAndCancel()
         self.session = s
         self.downloadTask = nil
-        self.hfDataTask = nil
         stateLock.unlock()
 
         setState(.downloading(progress: 0, receivedBytes: 0, totalBytes: 0))
 
-        // Direct ZIP archive URL (including file:// in tests or custom mirror URLs)
-        if targetURL.pathExtension.lowercased() == "zip" {
-            let task = s.downloadTask(with: targetURL)
-            stateLock.lock()
-            self.downloadTask = task
-            stateLock.unlock()
-            task.resume()
-            return
-        }
-
-        // Upstream Hugging Face repository URL: query tree API and download model files directly
-        guard let repoID = Self.extractHuggingFaceRepoID(from: targetURL),
-              let treeURL = Self.huggingFaceTreeAPIURL(repoID: repoID),
-              let resolveBase = Self.huggingFaceResolveBaseURL(repoID: repoID) else {
-            setState(.failed("Invalid model repository URL"))
-            return
-        }
-
-        let dataTask = s.dataTask(with: treeURL) { [weak self] data, response, error in
-            guard let self else { return }
-            self.stateLock.lock()
-            let cancelled = self.downloadCancelled
-            self.hfDataTask = nil
-            self.stateLock.unlock()
-            if cancelled {
-                self.refreshState(force: true)
-                return
-            }
-            if let err = error as NSError? {
-                if err.domain == NSURLErrorDomain && err.code == NSURLErrorCancelled {
-                    self.refreshState(force: true)
-                } else {
-                    self.setState(.failed(err.localizedDescription))
-                }
-                return
-            }
-            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                self.setState(.failed("HTTP \(http.statusCode)"))
-                return
-            }
-            guard let data else {
-                self.setState(.failed("Empty repository response"))
-                return
-            }
-            do {
-                let entries = try Self.parseHuggingFaceTreeJSON(data)
-                guard let plan = Self.selectModelFiles(from: entries) else {
-                    throw NSError(
-                        domain: "LeafClearPDF.ModelManager",
-                        code: 31,
-                        userInfo: [NSLocalizedDescriptionKey: "No CoreML model (.mlmodelc / .mlpackage / .zip) found in \(repoID)"]
-                    )
-                }
-                if plan.kind == "zip", let zipFile = plan.files.first,
-                   let zipURL = Self.resolveFileURL(base: resolveBase, relativePath: zipFile.path) {
-                    let task = s.downloadTask(with: zipURL)
-                    self.stateLock.lock()
-                    if self.downloadCancelled {
-                        self.stateLock.unlock()
-                        self.refreshState(force: true)
-                        return
-                    }
-                    self.downloadTask = task
-                    self.stateLock.unlock()
-                    task.resume()
-                    return
-                }
-
-                let stageDir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("LeafClearHF-\(UUID().uuidString)", isDirectory: true)
-                try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
-
-                let totalBytes = plan.files.reduce(Int64(0)) { $0 + max(0, $1.size) }
-                self.stateLock.lock()
-                if self.downloadCancelled {
-                    self.stateLock.unlock()
-                    try? FileManager.default.removeItem(at: stageDir)
-                    self.refreshState(force: true)
-                    return
-                }
-                self.hfQueue = plan.files
-                self.hfIndex = 0
-                self.hfBaseResolveURL = resolveBase
-                self.hfStageDir = stageDir
-                self.hfPrefix = plan.prefix
-                self.hfKind = plan.kind
-                self.hfTotalBytes = totalBytes
-                self.hfCompletedBytes = 0
-                self.stateLock.unlock()
-
-                self.startNextHFFileDownload(session: s)
-            } catch {
-                self.setState(.failed(error.localizedDescription))
-            }
-        }
-        stateLock.lock()
-        self.hfDataTask = dataTask
-        stateLock.unlock()
-        dataTask.resume()
-    }
-
-    private func startNextHFFileDownload(session: URLSession) {
-        stateLock.lock()
-        if downloadCancelled {
-            resetHFStateLocked()
-            stateLock.unlock()
-            refreshState(force: true)
-            return
-        }
-        guard hfIndex < hfQueue.count, let base = hfBaseResolveURL else {
-            let stageDir = hfStageDir
-            let prefix = hfPrefix
-            let kind = hfKind
-            hfStageDir = nil
-            hfQueue = []
-            hfIndex = 0
-            hfBaseResolveURL = nil
-            stateLock.unlock()
-            if let stageDir {
-                finalizeHFMultiFileInstall(stageDir: stageDir, prefix: prefix, kind: kind)
-            }
-            return
-        }
-        let entry = hfQueue[hfIndex]
-        stateLock.unlock()
-
-        guard let fileURL = Self.resolveFileURL(base: base, relativePath: entry.path) else {
-            setState(.failed("Invalid model file path: \(entry.path)"))
-            return
-        }
-        let task = session.downloadTask(with: fileURL)
+        let task = s.downloadTask(with: targetURL)
         stateLock.lock()
         self.downloadTask = task
         stateLock.unlock()
         task.resume()
     }
 
-    private func finalizeHFMultiFileInstall(stageDir: URL, prefix: String, kind: String) {
-        setState(.installing)
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            defer { try? FileManager.default.removeItem(at: stageDir) }
-            do {
-                let candidate = stageDir.appendingPathComponent(prefix, isDirectory: true)
-                if kind == "mlpackage" {
-                    try self.installFromMLPackage(candidate)
-                } else {
-                    try self.installFromDirectory(candidate)
-                }
-                VisionIntelligence.reloadLayoutModel()
-                VisionIntelligence.warmUpInBackground()
-                let bytes = Self.directorySize(at: Self.layoutModelURL)
-                self.setState(.installed(sizeBytes: bytes))
-            } catch {
-                self.setState(.failed(error.localizedDescription))
-            }
-        }
-    }
-
     func cancelDownload() {
         stateLock.lock()
         downloadCancelled = true
         let task = downloadTask
-        let dTask = hfDataTask
         downloadTask = nil
-        hfDataTask = nil
         session?.invalidateAndCancel()
         session = nil
-        resetHFStateLocked()
         stateLock.unlock()
         task?.cancel()
-        dTask?.cancel()
         refreshState(force: true)
     }
 
@@ -351,7 +168,7 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
                     throw NSError(
                         domain: "LeafClearPDF.ModelManager",
                         code: 10,
-                        userInfo: [NSLocalizedDescriptionKey: "Select a .mlmodelc, .mlpackage, or .zip containing PP-DocLayoutV3"]
+                        userInfo: [NSLocalizedDescriptionKey: "Select a .mlmodelc, .mlpackage, or .zip containing PP-DocLayoutV4"]
                     )
                 }
                 VisionIntelligence.reloadLayoutModel()
@@ -365,85 +182,11 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
     }
 
     func removeInstalledModel() {
-        let target = Self.layoutModelURL
-        if FileManager.default.fileExists(atPath: target.path) {
-            try? FileManager.default.removeItem(at: target)
+        if FileManager.default.fileExists(atPath: Self.layoutModelURL.path) {
+            try? FileManager.default.removeItem(at: Self.layoutModelURL)
         }
         VisionIntelligence.reloadLayoutModel()
         refreshState()
-    }
-
-    // MARK: - Hugging Face Helpers
-
-    static func extractHuggingFaceRepoID(from url: URL) -> String? {
-        guard let host = url.host?.lowercased(), host.contains("huggingface.co") else { return nil }
-        let parts = url.path.split(separator: "/").map(String.init)
-        guard parts.count >= 2 else { return nil }
-        return "\(parts[0])/\(parts[1])"
-    }
-
-    static func huggingFaceTreeAPIURL(repoID: String) -> URL? {
-        var comps = URLComponents()
-        comps.scheme = "https"
-        comps.host = "huggingface.co"
-        comps.path = "/api/models/\(repoID)/tree/main"
-        comps.queryItems = [URLQueryItem(name: "recursive", value: "true")]
-        return comps.url
-    }
-
-    static func huggingFaceResolveBaseURL(repoID: String) -> URL? {
-        var comps = URLComponents()
-        comps.scheme = "https"
-        comps.host = "huggingface.co"
-        comps.path = "/\(repoID)/resolve/main"
-        return comps.url
-    }
-
-    static func resolveFileURL(base: URL, relativePath: String) -> URL? {
-        var url = base
-        for seg in relativePath.split(separator: "/") {
-            url.appendPathComponent(String(seg))
-        }
-        return url
-    }
-
-    static func parseHuggingFaceTreeJSON(_ data: Data) throws -> [HFFileEntry] {
-        guard let arr = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            throw NSError(domain: "LeafClearPDF.ModelManager", code: 30, userInfo: [NSLocalizedDescriptionKey: "Invalid Hugging Face tree JSON"])
-        }
-        var out: [HFFileEntry] = []
-        for obj in arr {
-            guard (obj["type"] as? String) == "file",
-                  let path = obj["path"] as? String,
-                  !path.isEmpty else { continue }
-            let lfsSize = (obj["lfs"] as? [String: Any])?["size"] as? NSNumber
-            let rawSize = obj["size"] as? NSNumber
-            let sz = (lfsSize ?? rawSize)?.int64Value ?? 0
-            out.append(HFFileEntry(path: path, size: sz))
-        }
-        return out
-    }
-
-    static func selectModelFiles(from entries: [HFFileEntry]) -> (kind: String, prefix: String, files: [HFFileEntry])? {
-        // 1. Prefer pre-compiled .mlmodelc directory if present in repo
-        if let firstC = entries.first(where: { $0.path.contains(".mlmodelc/") }),
-           let range = firstC.path.range(of: ".mlmodelc/") {
-            let prefix = String(firstC.path[..<range.upperBound]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let files = entries.filter { $0.path.hasPrefix(prefix + "/") }
-            if !files.isEmpty { return ("mlmodelc", prefix, files) }
-        }
-        // 2. Otherwise select .mlpackage directory (compiled automatically via MLModel.compileModel)
-        if let firstP = entries.first(where: { $0.path.contains(".mlpackage/") }),
-           let range = firstP.path.range(of: ".mlpackage/") {
-            let prefix = String(firstP.path[..<range.upperBound]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let files = entries.filter { $0.path.hasPrefix(prefix + "/") }
-            if !files.isEmpty { return ("mlpackage", prefix, files) }
-        }
-        // 3. Otherwise fallback to a .zip archive
-        if let zipEntry = entries.first(where: { $0.path.lowercased().hasSuffix(".zip") }) {
-            return ("zip", zipEntry.path, [zipEntry])
-        }
-        return nil
     }
 
     // MARK: - URLSessionDownloadDelegate
@@ -455,61 +198,14 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        stateLock.lock()
-        let isMulti = !hfQueue.isEmpty
-        let doneBefore = hfCompletedBytes
-        let totalAll = hfTotalBytes
-        stateLock.unlock()
-
-        if isMulti {
-            let received = doneBefore + totalBytesWritten
-            let expected = max(totalAll, received)
-            let prog = expected > 0 ? min(1.0, max(0.0, Double(received) / Double(expected))) : 0.0
-            setState(.downloading(progress: prog, receivedBytes: received, totalBytes: expected))
-        } else {
-            let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : 0
-            let prog = expected > 0 ? min(1.0, max(0.0, Double(totalBytesWritten) / Double(expected))) : 0.0
-            setState(.downloading(progress: prog, receivedBytes: totalBytesWritten, totalBytes: expected))
-        }
+        let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : 0
+        let prog = expected > 0 ? min(1.0, max(0.0, Double(totalBytesWritten) / Double(expected))) : 0.0
+        setState(.downloading(progress: prog, receivedBytes: totalBytesWritten, totalBytes: expected))
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             setState(.failed("HTTP \(http.statusCode)"))
-            return
-        }
-
-        stateLock.lock()
-        let isMulti = !hfQueue.isEmpty && hfIndex < hfQueue.count && hfStageDir != nil
-        let entry = isMulti ? hfQueue[hfIndex] : nil
-        let stageDir = hfStageDir
-        stateLock.unlock()
-
-        if isMulti, let entry, let stageDir {
-            let outURL = stageDir.appendingPathComponent(entry.path).standardizedFileURL
-            guard outURL.path.hasPrefix(stageDir.standardizedFileURL.path) else {
-                setState(.failed("Unsafe path in repository: \(entry.path)"))
-                return
-            }
-            do {
-                try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if FileManager.default.fileExists(atPath: outURL.path) {
-                    try FileManager.default.removeItem(at: outURL)
-                }
-                try FileManager.default.moveItem(at: location, to: outURL)
-                let actualSize = (try? FileManager.default.attributesOfItem(atPath: outURL.path)[.size] as? NSNumber)?.int64Value ?? entry.size
-                stateLock.lock()
-                hfCompletedBytes += max(entry.size, actualSize)
-                hfIndex += 1
-                let received = hfCompletedBytes
-                let total = max(hfTotalBytes, received)
-                stateLock.unlock()
-                let prog = total > 0 ? min(1.0, Double(received) / Double(total)) : 0.0
-                setState(.downloading(progress: prog, receivedBytes: received, totalBytes: total))
-                startNextHFFileDownload(session: session)
-            } catch {
-                setState(.failed(error.localizedDescription))
-            }
             return
         }
 
@@ -572,7 +268,7 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
             throw NSError(
                 domain: "LeafClearPDF.ModelManager",
                 code: 21,
-                userInfo: [NSLocalizedDescriptionKey: "PPDocLayoutV3.mlmodelc / .mlpackage not found in archive"]
+                userInfo: [NSLocalizedDescriptionKey: "PPDocLayoutV4 .mlmodelc or .mlpackage not found in archive"]
             )
         }
     }
@@ -752,7 +448,7 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
         return FileManager.default.fileExists(atPath: manifest)
     }
 
-    private static func directorySize(at url: URL) -> Int64 {
+    static func directorySize(at url: URL) -> Int64 {
         guard let enumerator = FileManager.default.enumerator(
             at: url,
             includingPropertiesForKeys: [.fileSizeKey],

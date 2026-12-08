@@ -141,10 +141,11 @@ final class StudioSidebarNSView: LeafFlippedView {
         filterSeg.onSelectionChange = { [weak self] f in
             self?.vm.thumbFilter = f
         }
-        rescanBtn.toolTip = L10n.t("重新扫描全书插图", "Rescan illustrations")
+        rescanBtn.toolTip = L10n.t("重新扫描或切换识别方式", "Rescan or switch detection engine")
         rescanBtn.fixedWidth = 28
         rescanBtn.onClick = { [weak self] in
-            self?.vm.batchAnalyzeAllPages()
+            guard let self else { return }
+            self.showDetectEngineMenu(anchor: self.rescanBtn)
         }
 
         filterRow.orientation = .horizontal
@@ -351,6 +352,72 @@ final class StudioSidebarNSView: LeafFlippedView {
         pop.show(relativeTo: jumpBtn.bounds, of: jumpBtn, preferredEdge: .maxY)
         self.jumpPopover = pop
         root.window?.makeFirstResponder(field.textField)
+    }
+
+    private func showDetectEngineMenu(anchor: NSView) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let rescanItem = NSMenuItem(
+            title: L10n.t("重新扫描", "Rescan"),
+            action: #selector(triggerRescan(_:)),
+            keyEquivalent: ""
+        )
+        rescanItem.target = self
+        menu.addItem(rescanItem)
+        menu.addItem(.separator())
+
+        let heuristicItem = NSMenuItem(
+            title: L10n.t("启发式算法", "Heuristic"),
+            action: #selector(pickDetectEngine(_:)),
+            keyEquivalent: ""
+        )
+        heuristicItem.target = self
+        heuristicItem.tag = 0
+        heuristicItem.state = vm.defaultOptions.aiLayoutDetect ? .off : .on
+        menu.addItem(heuristicItem)
+
+        let aiItem = NSMenuItem(
+            title: L10n.t("AI 模型 (PP-DocLayoutV4)", "AI Model (PP-DocLayoutV4)"),
+            action: #selector(pickDetectEngine(_:)),
+            keyEquivalent: ""
+        )
+        aiItem.target = self
+        aiItem.tag = 1
+        aiItem.state = vm.defaultOptions.aiLayoutDetect ? .on : .off
+        menu.addItem(aiItem)
+
+        menu.addItem(.separator())
+
+        let mgrItem = NSMenuItem(
+            title: L10n.t("模型管理…", "Model Manager…"),
+            action: #selector(openModelManager(_:)),
+            keyEquivalent: ""
+        )
+        mgrItem.target = self
+        mgrItem.image = LeafTheme.symbolImage("cpu", pointSize: 12, weight: .regular)
+        menu.addItem(mgrItem)
+
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 3), in: anchor)
+    }
+
+    @objc private func triggerRescan(_ sender: NSMenuItem) {
+        vm.batchAnalyzeAllPages()
+    }
+
+    @objc private func openModelManager(_ sender: NSMenuItem) {
+        ModelManagerWindowController.shared.show(relativeTo: window)
+    }
+
+    @objc private func pickDetectEngine(_ sender: NSMenuItem) {
+        let useAI = (sender.tag == 1)
+        if useAI && !VisionIntelligence.isDocLayoutModelAvailable {
+            ModelManagerWindowController.shared.show(relativeTo: window)
+            vm.showToast(L10n.t("请先在模型管理中下载 PP-DocLayoutV4 模型", "Download PP-DocLayoutV4 in Model Manager first"), kind: .info)
+            return
+        }
+        vm.setLayoutDetectionEngine(useAI: useAI, triggerAnalyze: false)
+        vm.batchAnalyzeAllPages()
     }
 
     private func bindViewModel() {
@@ -757,7 +824,7 @@ private final class LeafThumbnailCardView: LeafFlippedView {
                 }
             }
             pageStr.draw(
-                at: CGPoint(x: pagePillRect.minX + floor((pagePillW - pageSz.width) * 0.5), y: pagePillRect.minY + floor((pillH - pageSz.height) * 0.5)),
+                at: CGPoint(x: pagePillRect.minX + (pagePillW - pageSz.width) * 0.5, y: pagePillRect.minY + (pillH - pageSz.height) * 0.5),
                 withAttributes: pageAttrs
             )
 
@@ -767,7 +834,7 @@ private final class LeafThumbnailCardView: LeafFlippedView {
             ctx.setFillColor(LeafTheme.surfaceMuted.cgColor)
             ctx.fillPath()
             modeStr.draw(
-                at: CGPoint(x: modePillRect.minX + floor((modePillW - modeSz.width) * 0.5), y: modePillRect.minY + floor((pillH - modeSz.height) * 0.5)),
+                at: CGPoint(x: modePillRect.minX + (modePillW - modeSz.width) * 0.5, y: modePillRect.minY + (pillH - modeSz.height) * 0.5),
                 withAttributes: modeAttrs
             )
         }

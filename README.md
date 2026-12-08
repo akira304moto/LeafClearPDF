@@ -9,7 +9,7 @@ English | [中文](README_ZH.md)
 ### 1. Scan Enhancement
 An all-in-one studio for scanned books with multi-document switching, real-time native-resolution preview, instant original comparison, and 40-step undo/redo.
 
-- **Page Adjustment**: Auto levels / contrast / brightness correction, auto deskew, black-border removal, interactive page cropping, and 4-vertex draggable illustration protection regions (with built-in CoreML ANE layout detection).
+- **Page Adjustment**: Auto levels / contrast / brightness correction, auto deskew, black-border removal, interactive page cropping, and 4-vertex draggable illustration protection regions (built-in heuristic detector by default, with optional `PP-DocLayoutV4` CoreML ANE model).
 - **Parameters**: Mono / Gray / Color modes (Page 1 defaults to Color, body pages to Mono), Smart Preset, Otsu / Fixed / Adaptive thresholding, upscaling, multi-scale detail enhancement, sharpening, smoothing, and denoising.
 - **IA Mask Mode**: Designed for Internet Archive MRC multi-layer scanned books. Automatically detected on open (or toggle anytime with `⌘I`), it extracts the embedded 1-bit text mask directly via lossless JBIG2 pass-through—skipping full-page re-rendering and secondary binarization for razor-sharp text and blazing-fast export on 500+ page books—while preserving invert, crop, and independent color-page scaling/smoothing.
 - **Batch Apply & Export**: Apply Page Adjust, Parameters, or All Settings across page ranges or sidebar selections. Export with Lossless/Lossy JBIG2, CCITT G4, adjustable JPEG quality, uniform page width, bookmarks, and Vision ANE CJK/English OCR (embedded searchable text layer or `.txt` export).
@@ -57,12 +57,12 @@ bash Tests/test.sh --gui # Run all engine tests + 18 pure AppKit GUI tests
 
 ## Layout Detection Model
 
-The optional **PP-DocLayoutV3** CoreML layout detection model is not hosted in this repository; it is downloaded directly from Hugging Face ([`hugging-mac/pp-doclayout-v3-coreml`](https://huggingface.co/hugging-mac/pp-doclayout-v3-coreml), Apache 2.0). Open **LeafClear PDF → Model Manager… (`⌘,`)** (or the top-right config menu) to download, import (`.mlmodelc` / `.mlpackage` / `.zip`), reveal, or remove it (stored under `~/Library/Application Support/LeafClear PDF/Models/`). When not installed, mixed-layout detection falls back automatically to the built-in heuristic detector.
+Mixed-layout detection uses the built-in heuristic algorithm by default. An optional **PP-DocLayoutV4** CoreML FP16 model (`Models/PPDocLayoutV4-mlmodelc.zip`) is hosted in this repository for Apple Neural Engine acceleration. Open **Model Manager…** from the sidebar **Rescan** menu (or **LeafClear PDF → Model Manager… (`⌘,`)**) to download, import (`.mlmodelc` / `.mlpackage` / `.zip`), reveal, or remove it (stored under `~/Library/Application Support/LeafClear PDF/Models/`), and switch engines anytime from the same menu.
 
 ## License & Third-Party Notices
 
 - Licensed under the [GNU General Public License v3.0](LICENSE).
-- Optional layout detection model is downloaded directly from [hugging-mac/pp-doclayout-v3-coreml](https://huggingface.co/hugging-mac/pp-doclayout-v3-coreml) (CoreML conversion of PaddlePaddle's [PP-DocLayoutV3](https://huggingface.co/PaddlePaddle/PP-DocLayoutV3), **Apache License 2.0**).
+- Optional layout detection model is a CoreML FP16 conversion of PaddlePaddle's **PP-DocLayoutV4** (**Apache License 2.0**).
 
 ## Support
 

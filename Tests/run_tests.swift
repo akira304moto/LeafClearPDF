@@ -709,9 +709,9 @@ struct LeafClearTestMain {
             assertTrue(gpuDark > 10_000 && gpuLight > 500_000, "16a: GPU fused tone output abnormal (dark=\(gpuDark), light=\(gpuLight))")
             print(String(format: "  16a Fused Tone+DoG (1024x1024): %.2f ms (dark=%d, light=%d)", gpuMs, gpuDark, gpuLight))
 
-            // 16b: Full 11-page ANE PP-DocLayoutV3 CoreML image region detection on 图像区域检测测试.pdf
+            // 16b: Full 11-page ANE PP-DocLayoutV4 CoreML image region detection on 图像区域检测测试.pdf
             if !isDataless(regionPDF.path) {
-                assertTrue(VisionIntelligence.isDocLayoutModelAvailable, "16b: PPDocLayoutV3.mlmodelc not found")
+                assertTrue(VisionIntelligence.isDocLayoutModelAvailable, "16b: PPDocLayoutV4.mlmodelc not found")
                 let docInfo = try DocumentStore.shared.open(url: regionPDF)
                 let tAne0 = DispatchTime.now().uptimeNanoseconds
                 var aneImagePages = 0
@@ -722,15 +722,15 @@ struct LeafClearTestMain {
                     let cnt = res?.regions.count ?? 0
                     aneTotalRegions += cnt
                     if p <= 9 {
-                        assertTrue(cnt >= 1, "16b: ANE PP-DocLayoutV3 missed illustration on page \(p)")
+                        assertTrue(cnt >= 1, "16b: ANE PP-DocLayoutV4 missed illustration on page \(p)")
                         aneImagePages += 1
                     } else {
-                        assertTrue(cnt == 0, "16b: ANE PP-DocLayoutV3 false positive on pure-text page \(p) (got \(cnt))")
+                        assertTrue(cnt == 0, "16b: ANE PP-DocLayoutV4 false positive on pure-text page \(p) (got \(cnt))")
                         aneTextPages += 1
                     }
                 }
                 let aneMs = Double(DispatchTime.now().uptimeNanoseconds - tAne0) / 1_000_000.0
-                print(String(format: "  16b ANE PP-DocLayoutV3 (11/11p): %d/9 image pages + %d/2 text pages = 100%% accuracy (%d regions) in %.1f ms", aneImagePages, aneTextPages, aneTotalRegions, aneMs))
+                print(String(format: "  16b ANE PP-DocLayoutV4 (11/11p): %d/9 image pages + %d/2 text pages = 100%% accuracy (%d regions) in %.1f ms", aneImagePages, aneTextPages, aneTotalRegions, aneMs))
                 DocumentStore.shared.close(docId: docInfo.docId)
 
                 // 16c: PDFWriter Type0 Identity-H ToUnicode CMap round-trip + ANE Vision OCR on text page

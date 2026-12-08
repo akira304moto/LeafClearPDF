@@ -4,9 +4,8 @@ Legacy/
 测试用例/
 Tests/snapshots/
 App/Image.jpeg
-App/Models/PPDocLayoutV3.mlmodelc/
-TEST_REPORT.md
-QA_SPEC_AND_PARITY.md
+App/Models/PPDocLayoutV4.mlmodelc/
+App/Models/PPDocLayoutV4.mlpackage/
 *.xcuserstate
 .swiftpm/
 .build/

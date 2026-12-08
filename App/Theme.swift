@@ -295,6 +295,55 @@ class LeafFlippedView: NSView {
     }
 }
 
+/// Floating pill view that draws its own downward elevation shadow directly via `CGContext.setShadow`
+/// (Quartz device-space negative Y = always physically downward on screen, immune to `CALayer.isGeometryFlipped`).
+final class LeafFloatingPillView: NSView {
+    static let shadowInset: CGFloat = 18
+
+    var fillColor: NSColor = LeafTheme.cardBg { didSet { needsDisplay = true } }
+    var borderColor: NSColor = LeafTheme.border { didSet { needsDisplay = true } }
+    var borderWidth: CGFloat = 0.75 { didSet { needsDisplay = true } }
+
+    override var isFlipped: Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let pillRect = bounds.insetBy(dx: Self.shadowInset, dy: Self.shadowInset)
+        guard pillRect.width > 2 && pillRect.height > 2 else { return }
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let radius = pillRect.height * 0.5
+            let path = LeafTactileDrawing.safeRoundedRect(pillRect, radius: radius)
+
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: -4),
+                blur: 10,
+                color: NSColor.black.withAlphaComponent(isDark ? 0.36 : 0.14).cgColor
+            )
+            ctx.addPath(path)
+            ctx.setFillColor(fillColor.cgColor)
+            ctx.fillPath()
+            ctx.restoreGState()
+
+            if borderWidth > 0 {
+                let inset = borderWidth * 0.5
+                let strokeRect = pillRect.insetBy(dx: inset, dy: inset)
+                let strokePath = LeafTactileDrawing.safeRoundedRect(strokeRect, radius: max(0, radius - inset))
+                ctx.addPath(strokePath)
+                ctx.setStrokeColor(borderColor.cgColor)
+                ctx.setLineWidth(borderWidth)
+                ctx.strokePath()
+            }
+        }
+    }
+}
+
 /// Crisp 1pt hairline divider that adapts to Light/Dark mode.
 final class LeafDivider: NSView {
     enum Axis { case horizontal, vertical }
@@ -346,6 +395,7 @@ enum LeafTactileDrawing {
         }
         return CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
     }
+
 
     static func drawCapsuleGradient(
         in ctx: CGContext,
@@ -725,22 +775,22 @@ final class LeafTactileButton: NSControl {
             contentW += titleSize.width
             if let tt = trailTinted { contentW += (contentW > 0 ? 5 : 0) + tt.size.width }
 
-            var curX = round((bounds.width - contentW) * 0.5)
+            var curX = (bounds.width - contentW) * 0.5
 
             if let lt = leadTinted {
-                let iy = round((bounds.height - lt.size.height) * 0.5)
+                let iy = (bounds.height - lt.size.height) * 0.5
                 lt.draw(in: CGRect(x: curX, y: iy, width: lt.size.width, height: lt.size.height), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
                 curX += lt.size.width + (titleText.isEmpty ? 0 : 5)
             }
 
             if !titleText.isEmpty {
-                let ty = round((bounds.height - titleSize.height) * 0.5)
+                let ty = (bounds.height - titleSize.height) * 0.5
                 (titleText as NSString).draw(at: CGPoint(x: curX, y: ty), withAttributes: attrs)
                 curX += titleSize.width + (trailTinted != nil ? 5 : 0)
             }
 
             if let tt = trailTinted {
-                let iy = round((bounds.height - tt.size.height) * 0.5)
+                let iy = (bounds.height - tt.size.height) * 0.5
                 tt.draw(in: CGRect(x: curX, y: iy, width: tt.size.width, height: tt.size.height), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
             }
         }
@@ -1046,13 +1096,13 @@ final class LeafConnectedCapsuleView: NSView {
                 if let sym = item.systemImage, item.title.isEmpty,
                    let img = LeafTheme.symbolImage(sym, pointSize: iconPointSize, weight: iconWeight) {
                     let tinted = LeafTactileButton.tintedImage(img, color: fg)
-                    let ix = round(segRect.midX - tinted.size.width * 0.5 + item.opticalShiftX)
-                    let iy = round(segRect.midY - tinted.size.height * 0.5)
+                    let ix = segRect.midX - tinted.size.width * 0.5 + item.opticalShiftX
+                    let iy = (segRect.height - tinted.size.height) * 0.5
                     tinted.draw(in: CGRect(x: ix, y: iy, width: tinted.size.width, height: tinted.size.height), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
                 } else if !item.title.isEmpty {
                     let sz = (item.title as NSString).size(withAttributes: attrs)
-                    let tx = round(segRect.midX - sz.width * 0.5 + item.opticalShiftX)
-                    let ty = round(segRect.midY - sz.height * 0.5)
+                    let tx = segRect.midX - sz.width * 0.5 + item.opticalShiftX
+                    let ty = (segRect.height - sz.height) * 0.5
                     (item.title as NSString).draw(at: CGPoint(x: tx, y: ty), withAttributes: attrs)
                 }
             }
@@ -1262,8 +1312,8 @@ final class LeafSegmentedControl<T: Hashable>: NSControl {
                 let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: fg]
                 let sz = (opt.0 as NSString).size(withAttributes: attrs)
                 let segX = inset + CGFloat(i) * segW
-                let tx = floor(segX + (segW - sz.width) * 0.5)
-                let ty = floor((bounds.height - sz.height) * 0.5)
+                let tx = segX + (segW - sz.width) * 0.5
+                let ty = (bounds.height - sz.height) * 0.5
                 (opt.0 as NSString).draw(at: CGPoint(x: tx, y: ty), withAttributes: attrs)
             }
         }
@@ -1394,7 +1444,7 @@ final class LeafPopUpButton<T: Hashable>: NSControl {
             let sz = (title as NSString).size(withAttributes: attrs)
             let textRect = CGRect(
                 x: 11,
-                y: floor((bounds.height - sz.height) * 0.5),
+                y: (bounds.height - sz.height) * 0.5,
                 width: max(10, bounds.width - 30),
                 height: sz.height + 2
             )
@@ -1403,7 +1453,7 @@ final class LeafPopUpButton<T: Hashable>: NSControl {
             if let chev = LeafTheme.symbolImage("chevron.up.chevron.down", pointSize: 9.5, weight: .semibold) {
                 let tinted = LeafTactileButton.tintedImage(chev, color: fgChev)
                 let ix = round(bounds.width - 10 - tinted.size.width)
-                let iy = round((bounds.height - tinted.size.height) * 0.5)
+                let iy = (bounds.height - tinted.size.height) * 0.5
                 tinted.draw(in: CGRect(x: ix, y: iy, width: tinted.size.width, height: tinted.size.height), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
             }
         }
@@ -1541,16 +1591,16 @@ final class LeafActionMenuButton: NSControl {
             var curX = horizontalPadding
             if let li = leadImg {
                 let tinted = LeafTactileButton.tintedImage(li, color: fgMain)
-                let iy = round((bounds.height - tinted.size.height) * 0.5)
+                let iy = (bounds.height - tinted.size.height) * 0.5
                 tinted.draw(in: CGRect(x: curX, y: iy, width: tinted.size.width, height: tinted.size.height), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
                 curX += tinted.size.width + 5
             }
-            let ty = round((bounds.height - titleSz.height) * 0.5)
+            let ty = (bounds.height - titleSz.height) * 0.5
             (titleText as NSString).draw(at: CGPoint(x: curX, y: ty), withAttributes: attrs)
             if let ch = chev {
                 let tinted = LeafTactileButton.tintedImage(ch, color: fgChev)
                 let ix = round(bounds.width - horizontalPadding - tinted.size.width)
-                let iy = round((bounds.height - tinted.size.height) * 0.5)
+                let iy = (bounds.height - tinted.size.height) * 0.5
                 tinted.draw(in: CGRect(x: ix, y: iy, width: tinted.size.width, height: tinted.size.height), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
             }
         }
@@ -2145,12 +2195,14 @@ final class LeafMomentaryCompareButton: NSControl {
             let img = LeafTheme.symbolImage(systemImageName, pointSize: 12, weight: .medium)
             let tinted = img.map { LeafTactileButton.tintedImage($0, color: fg) }
             let totalW = (tinted?.size.width ?? 0) + (tinted != nil ? 5 : 0) + titleSz.width
-            var curX = round((bounds.width - totalW) * 0.5)
+            var curX = (bounds.width - totalW) * 0.5
             if let t = tinted {
-                t.draw(in: CGRect(x: curX, y: round((bounds.height - t.size.height) * 0.5), width: t.size.width, height: t.size.height), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+                let iy = (bounds.height - t.size.height) * 0.5
+                t.draw(in: CGRect(x: curX, y: iy, width: t.size.width, height: t.size.height), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
                 curX += t.size.width + 5
             }
-            (titleText as NSString).draw(at: CGPoint(x: curX, y: round((bounds.height - titleSz.height) * 0.5)), withAttributes: attrs)
+            let ty = (bounds.height - titleSz.height) * 0.5
+            (titleText as NSString).draw(at: CGPoint(x: curX, y: ty), withAttributes: attrs)
         }
     }
 }

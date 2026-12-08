@@ -38,7 +38,7 @@ final class RootContentNSView: LeafFlippedView {
     private var isDropOverlayShown = false
 
     // Spacious bottom-center Toast
-    private let toastPill = LeafFlippedView()
+    private let toastPill = LeafFloatingPillView()
     private let toastDot = LeafFlippedView()
     private let toastLabel = LeafTheme.makeLabel("", size: LeafMetrics.fontBody, weight: .medium, color: LeafTheme.textPrimary)
     private var isToastShown = false
@@ -64,7 +64,7 @@ final class RootContentNSView: LeafFlippedView {
                     vm.exportConfigJSON()
                 },
                 LeafMenuOption(title: L10n.t("模型管理…", "Model Manager…"), systemImage: "cpu") {
-                    ModelManagerWindowController.shared.show(relativeTo: NSApp.keyWindow ?? NSApp.mainWindow)
+                    ModelManagerWindowController.shared.show()
                 }
             ]
         }
@@ -207,13 +207,9 @@ final class RootContentNSView: LeafFlippedView {
         toastPill.fillColor = LeafTheme.cardBg
         toastPill.borderColor = LeafTheme.border
         toastPill.borderWidth = 0.75
-        toastPill.cornerRadius = 19
         toastPill.alphaValue = 0
         toastPill.isHidden = true
         toastPill.wantsLayer = true
-        toastPill.onLayout = { [weak self] in
-            self?.updateToastShadow()
-        }
 
         toastDot.translatesAutoresizingMaskIntoConstraints = false
         toastDot.cornerRadius = 3.75
@@ -272,15 +268,15 @@ final class RootContentNSView: LeafFlippedView {
             dropStack.centerXAnchor.constraint(equalTo: dropCard.centerXAnchor),
             dropStack.centerYAnchor.constraint(equalTo: dropCard.centerYAnchor),
 
-            // Toast
+            // Toast (inset by LeafFloatingPillView.shadowInset = 18 so CGContext downward shadow is never clipped)
             toastPill.centerXAnchor.constraint(equalTo: centerXAnchor),
-            toastPill.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -52),
+            toastPill.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -(52 - LeafFloatingPillView.shadowInset)),
             toastDot.widthAnchor.constraint(equalToConstant: 7.5),
             toastDot.heightAnchor.constraint(equalToConstant: 7.5),
-            toastRow.topAnchor.constraint(equalTo: toastPill.topAnchor, constant: 10),
-            toastRow.bottomAnchor.constraint(equalTo: toastPill.bottomAnchor, constant: -10),
-            toastRow.leadingAnchor.constraint(equalTo: toastPill.leadingAnchor, constant: 18),
-            toastRow.trailingAnchor.constraint(equalTo: toastPill.trailingAnchor, constant: -18)
+            toastRow.topAnchor.constraint(equalTo: toastPill.topAnchor, constant: LeafFloatingPillView.shadowInset + 10),
+            toastRow.bottomAnchor.constraint(equalTo: toastPill.bottomAnchor, constant: -(LeafFloatingPillView.shadowInset + 10)),
+            toastRow.leadingAnchor.constraint(equalTo: toastPill.leadingAnchor, constant: LeafFloatingPillView.shadowInset + 18),
+            toastRow.trailingAnchor.constraint(equalTo: toastPill.trailingAnchor, constant: -(LeafFloatingPillView.shadowInset + 18))
         ])
     }
 
@@ -393,8 +389,7 @@ final class RootContentNSView: LeafFlippedView {
             isToastShown = shouldShowToast
             if shouldShowToast {
                 toastPill.isHidden = false
-                toastPill.layoutSubtreeIfNeeded()
-                updateToastShadow()
+                toastPill.needsDisplay = true
                 NSAnimationContext.runAnimationGroup { ctx in
                     ctx.duration = 0.18
                     ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -413,28 +408,6 @@ final class RootContentNSView: LeafFlippedView {
                 })
             }
         }
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateToastShadow()
-    }
-
-    private func updateToastShadow() {
-        let bounds = toastPill.bounds
-        guard bounds.width > 2 && bounds.height > 2 else { return }
-        let radius = bounds.height * 0.5
-        if abs(toastPill.cornerRadius - radius) > 0.25 {
-            toastPill.cornerRadius = radius
-        }
-        guard let layer = toastPill.layer else { return }
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        layer.masksToBounds = false
-        layer.shadowColor = NSColor.black.cgColor
-        layer.shadowOpacity = isDark ? 0.36 : 0.14
-        layer.shadowRadius = 10
-        layer.shadowOffset = CGSize(width: 0, height: -3)
-        layer.shadowPath = LeafTactileDrawing.safeRoundedRect(bounds, radius: radius)
     }
 }
 
@@ -598,19 +571,20 @@ private final class LeafDocSwitcherButton: NSControl {
                 let tintedPlus = plusImg.map { LeafTactileButton.tintedImage($0, color: LeafTheme.accent) }
                 let iconW = tintedPlus?.size.width ?? 0
                 let totalW = iconW + (iconW > 0 ? 5 : 0) + sz.width
-                var curX = round((bounds.width - totalW) * 0.5)
+                var curX = (bounds.width - totalW) * 0.5
                 if let tinted = tintedPlus {
-                    let iy = round((bounds.height - tinted.size.height) * 0.5)
+                    let iy = (bounds.height - tinted.size.height) * 0.5
                     tinted.draw(in: CGRect(x: curX, y: iy, width: tinted.size.width, height: tinted.size.height), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
                     curX += tinted.size.width + 5
                 }
-                (displayTitle as NSString).draw(at: CGPoint(x: curX, y: round((bounds.height - sz.height) * 0.5)), withAttributes: attrs)
+                let ty = (bounds.height - sz.height) * 0.5
+                (displayTitle as NSString).draw(at: CGPoint(x: curX, y: ty), withAttributes: attrs)
                 return
             }
 
             // Active document switcher: [ green dot | filename | optional count pill | ⌃⌄ ]
             var curX: CGFloat = 10
-            let dotRect = CGRect(x: curX, y: floor((bounds.height - 6) * 0.5), width: 6, height: 6)
+            let dotRect = CGRect(x: curX, y: (bounds.height - 6) * 0.5, width: 6, height: 6)
             ctx.setFillColor(LeafTheme.accent.cgColor)
             ctx.fillEllipse(in: dotRect)
             curX += 11
@@ -619,7 +593,7 @@ private final class LeafDocSwitcherButton: NSControl {
             if let chev = LeafTheme.symbolImage("chevron.up.chevron.down", pointSize: 9, weight: .semibold) {
                 let tinted = LeafTactileButton.tintedImage(chev, color: LeafTheme.textSecondary)
                 let cx = round(rightLimit - tinted.size.width)
-                let cy = round((bounds.height - tinted.size.height) * 0.5)
+                let cy = (bounds.height - tinted.size.height) * 0.5
                 tinted.draw(in: CGRect(x: cx, y: cy, width: tinted.size.width, height: tinted.size.height), from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
                 rightLimit = cx - 5
             }
@@ -631,12 +605,14 @@ private final class LeafDocSwitcherButton: NSControl {
                 let cntSz = cntStr.size(withAttributes: cntAttrs)
                 let pillW = max(18, ceil(cntSz.width) + 8)
                 let pillH: CGFloat = 16
-                let pillRect = CGRect(x: rightLimit - pillW, y: floor((bounds.height - pillH) * 0.5), width: pillW, height: pillH)
+                let pillRect = CGRect(x: rightLimit - pillW, y: (bounds.height - pillH) * 0.5, width: pillW, height: pillH)
                 let pp = LeafTactileDrawing.safeRoundedRect(pillRect, radius: pillH * 0.5)
                 ctx.addPath(pp)
                 ctx.setFillColor(LeafTheme.accentSoft.cgColor)
                 ctx.fillPath()
-                cntStr.draw(at: CGPoint(x: pillRect.minX + floor((pillW - cntSz.width) * 0.5), y: pillRect.minY + floor((pillH - cntSz.height) * 0.5)), withAttributes: cntAttrs)
+                let cntX = pillRect.minX + (pillW - cntSz.width) * 0.5
+                let cntY = pillRect.minY + (pillH - cntSz.height) * 0.5
+                cntStr.draw(at: CGPoint(x: cntX, y: cntY), withAttributes: cntAttrs)
                 rightLimit = pillRect.minX - 5
             }
 
@@ -650,7 +626,7 @@ private final class LeafDocSwitcherButton: NSControl {
             ]
             let sz = (displayTitle as NSString).size(withAttributes: attrs)
             let availW = max(20, rightLimit - curX)
-            let textRect = CGRect(x: curX, y: floor((bounds.height - sz.height) * 0.5), width: availW, height: sz.height + 2)
+            let textRect = CGRect(x: curX, y: (bounds.height - sz.height) * 0.5, width: availW, height: sz.height + 2)
             (displayTitle as NSString).draw(in: textRect, withAttributes: attrs)
         }
     }

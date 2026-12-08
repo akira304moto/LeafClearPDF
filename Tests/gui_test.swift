@@ -489,7 +489,7 @@ final class NativeGUITestRunner: NSObject, NSApplicationDelegate {
         // 10b. [TC-MIXED-01] Mixed-Layout Toggle + Default & AI Model Caption-Safe Detection
         // =========================================================================
         if let docId = vm.docInfo?.docId {
-            // Test both Default Algorithm and AI Model (PP-DocLayoutV3) on 图像区域检测测试.pdf Page 1
+            // Test both Default Algorithm and AI Model (PP-DocLayoutV4) on 图像区域检测测试.pdf Page 1
             let defRes = DocumentStore.shared.analyzePage(docId: docId, page: 1, useANE: false)
             assertTrue(defRes != nil && defRes!.regions.count == 2,
                        "Default layout detect expected 2 regions on Page 1, got \(defRes?.regions.count ?? -1)")
@@ -926,33 +926,19 @@ final class NativeGUITestRunner: NSObject, NSApplicationDelegate {
 
         let mgr = ModelManager.shared
         let fm = FileManager.default
-        let zipURL = URL(fileURLWithPath: "/Users/andyw/Documents/Vibe/Releases/ZIPs/PPDocLayoutV3-mlmodelc.zip")
-        let srcModelURL = URL(fileURLWithPath: "/Users/andyw/Documents/Vibe/LeafClear PDF/App/Models/PPDocLayoutV3.mlmodelc")
+        let zipURL = URL(fileURLWithPath: "/Users/andyw/Documents/Vibe/LeafClear PDF/Models/PPDocLayoutV4-mlmodelc.zip")
+        let srcModelURL = URL(fileURLWithPath: "/Users/andyw/Documents/Vibe/LeafClear PDF/App/Models/PPDocLayoutV4.mlmodelc")
 
         let dlURL = ModelManager.layoutModelDownloadURL
-        assertTrue(dlURL.scheme == "https" && dlURL.host == "huggingface.co" && dlURL.path.contains("hugging-mac/pp-doclayout-v3-coreml"),
+        assertTrue(dlURL.scheme == "https" && dlURL.host == "github.com" && dlURL.path.contains("/akira304moto/LeafClearPDF/raw/main/Models/PPDocLayoutV4-mlmodelc.zip"),
                    "Unexpected model download URL: \(dlURL.absoluteString)")
-
-        // Verify Hugging Face tree JSON parsing & file selection
-        let sampleTreeJSON = Data("""
-        [
-          {"type":"file","path":"README.md","size":1200},
-          {"type":"file","path":"PPDocLayoutV3.mlpackage/Manifest.json","size":512},
-          {"type":"file","path":"PPDocLayoutV3.mlpackage/Data/com.apple.CoreML/model.mlmodel","size":4096},
-          {"type":"file","path":"PPDocLayoutV3.mlpackage/Data/com.apple.CoreML/weights/weight.bin","size":70000000}
-        ]
-        """.utf8)
-        let parsedTree = (try? ModelManager.parseHuggingFaceTreeJSON(sampleTreeJSON)) ?? []
-        let selected = ModelManager.selectModelFiles(from: parsedTree)
-        assertTrue(selected != nil && selected?.kind == "mlpackage" && selected?.files.count == 3,
-                   "Hugging Face tree parser failed: \(String(describing: selected))")
 
         // 1. Clean initial state
         mgr.removeInstalledModel()
         _ = pumpUntil({ mgr.state == .notInstalled }, timeout: 2.0)
         assertTrue(mgr.state == .notInstalled && !mgr.isInstalledInAppSupport, "ModelManager initial clean state failed")
 
-        // 2. Real URLSession download + native Compression ZIP extract + CoreML load on actual 58 MB archive
+        // 2. Real URLSession download + native Compression ZIP extract + CoreML load on actual 57 MB V4 archive
         if fm.fileExists(atPath: zipURL.path) {
             var sawInstalling = false
             let obs = NotificationCenter.default.addObserver(forName: ModelManager.didChangeNotification, object: nil, queue: .main) { _ in
@@ -971,7 +957,7 @@ final class NativeGUITestRunner: NSObject, NSApplicationDelegate {
             if case .failed(let msg) = mgr.state {
                 assertTrue(false, "ModelManager download/extract failed: \(msg)")
             }
-            guard case .installed(let bytes) = mgr.state, bytes > 80_000_000 else {
+            guard case .installed(let bytes) = mgr.state, bytes > 60_000_000 else {
                 assertTrue(false, "ModelManager installed size invalid: \(mgr.state)")
                 return
             }

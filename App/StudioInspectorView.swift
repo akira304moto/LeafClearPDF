@@ -29,12 +29,10 @@ final class StudioInspectorNSView: LeafFlippedView {
     private let clearCropBtn = LeafTactileButton(systemImage: "xmark", tone: .icon, horizontalPadding: 5)
     private let cropBtn = LeafTactileButton(title: L10n.t("页面裁切", "Crop"), tone: .secondary, horizontalPadding: 9)
 
-    private let mixedDetailsStack = NSStackView()
-    private let aiLayoutRow = NSStackView()
-    private let aiLayoutPopUp: LeafPopUpButton<String>
+    private let mixedDetailsRow = NSStackView()
     private let autoCountLabel = LeafTheme.makeLabel("", size: LeafMetrics.fontCaption, color: LeafTheme.amber, monospacedDigits: true)
-    private let manualActionRow = NSStackView()
-    private let mixedActionBtn = LeafTactileButton(title: L10n.t("继续框选", "Draw"), tone: .secondary, horizontalPadding: 9)
+    private let redetectBtn = LeafTactileButton(title: L10n.t("重新识别", "Re-detect"), tone: .secondary, horizontalPadding: 9)
+    private let mixedActionBtn = LeafTactileButton(title: L10n.t("手动框选", "Draw"), tone: .secondary, horizontalPadding: 9)
 
     private let iaSectionStack = NSStackView()
     private let iaInvertRow: LeafToggleRow
@@ -96,8 +94,6 @@ final class StudioInspectorNSView: LeafFlippedView {
 
         self.colorModeSeg = LeafSegmentedControl(options: [(L10n.t("黑白", "Mono"), "mono"), (L10n.t("灰度", "Gray"), "gray"), (L10n.t("原色", "Color"), "orig")], selection: vm.activeOptions.mode)
         self.autoLevelSeg = LeafSegmentedControl(options: [(L10n.t("无", "Off"), 0), (L10n.t("色阶", "Levels"), 1), (L10n.t("对比度", "Contrast"), 2), (L10n.t("亮度", "Bright"), 3)], selection: vm.activeOptions.autoLevel)
-        let initialDetect = vm.activeOptions.mixedMode == "manual" ? "manual" : (vm.activeOptions.aiLayoutDetect ? "ai" : "default")
-        self.aiLayoutPopUp = LeafPopUpButton(options: [(L10n.t("默认算法", "Default Algorithm"), "default"), (L10n.t("AI 模型", "AI Model"), "ai"), (L10n.t("手动框选", "Manual"), "manual")], selection: initialDetect)
 
         self.iaInvertRow = LeafToggleRow(title: L10n.t("反相（深底白字）", "Invert Colors"), isOn: vm.activeOptions.invert) { _ in }
         self.iaSmoothRow = LeafSliderRow(title: L10n.t("图片平滑", "Smooth"), valueText: L10n.t("关", "Off"), min: 0, max: 20, step: 1, value: 0, defaultValue: 0, labelWidth: L10n.isChinese ? 66 : 74, onValueChanged: { _ in }, onCommit: {})
@@ -181,26 +177,21 @@ final class StudioInspectorNSView: LeafFlippedView {
             self.vm.drawMode = (self.vm.drawMode == .crop) ? .none : .crop
         }
 
-        aiLayoutPopUp.onSelectionChange = { [weak self] mode in
+        redetectBtn.toolTip = L10n.t("使用左侧栏所选检测引擎重新识别当前页插图区", "Re-detect image regions on this page using the sidebar engine")
+        redetectBtn.onClick = { [weak self] in
             guard let self else { return }
-            if mode == "manual" {
-                self.vm.updateActiveOptions { $0.mixedMode = "manual"; $0.mixedLayout = true }
-                self.vm.drawMode = .manualRegion
-                return
-            }
-            let useAI = (mode == "ai")
-            self.vm.defaultOptions.aiLayoutDetect = useAI
-            for k in self.vm.pageOverrides.keys { self.vm.pageOverrides[k]?.aiLayoutDetect = useAI }
-            self.vm.updateActiveOptions({ $0.mixedMode = "auto"; $0.mixedLayout = true; $0.aiLayoutDetect = useAI }, recordUndo: false)
+            self.vm.updateActiveOptions({ $0.mixedMode = "auto"; $0.mixedLayout = true }, recordUndo: false)
             self.vm.drawMode = .none
-            if useAI && !VisionIntelligence.isDocLayoutModelAvailable {
-                ModelManagerWindowController.shared.show()
-            }
             self.vm.analyzeCurrentPage()
         }
+        mixedActionBtn.toolTip = L10n.t("在画布上手动拖拽框选插图保护区", "Drag on canvas to manually protect image regions")
         mixedActionBtn.onClick = { [weak self] in
             guard let self else { return }
-            self.vm.drawMode = (self.vm.drawMode == .manualRegion) ? .none : .manualRegion
+            let entering = (self.vm.drawMode != .manualRegion)
+            if entering {
+                self.vm.updateActiveOptions({ $0.mixedMode = "manual"; $0.mixedLayout = true }, recordUndo: false)
+            }
+            self.vm.drawMode = entering ? .manualRegion : .none
         }
 
         iaInvertRow.toggleSwitch.onToggle = { [weak self] v in
@@ -423,40 +414,19 @@ final class StudioInspectorNSView: LeafFlippedView {
         row3.heightAnchor.constraint(greaterThanOrEqualToConstant: LeafMetrics.controlHeightRegular).isActive = true
         card1.addContentRow(row3)
 
-        // Mixed layout details
-        mixedDetailsStack.orientation = .vertical
-        mixedDetailsStack.alignment = .leading
-        mixedDetailsStack.spacing = 8
-        mixedDetailsStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let aiLayoutLbl = LeafTheme.makeLabel(L10n.t("识别方式", "Detection"), size: LeafMetrics.fontCaption, color: LeafTheme.textSecondary)
-        aiLayoutLbl.widthAnchor.constraint(equalToConstant: formLabelWidth).isActive = true
-        aiLayoutPopUp.widthAnchor.constraint(equalToConstant: L10n.isChinese ? 104 : 124).isActive = true
-        aiLayoutPopUp.heightAnchor.constraint(equalToConstant: LeafMetrics.controlHeightRegular).isActive = true
-        aiLayoutRow.orientation = .horizontal
-        aiLayoutRow.alignment = .centerY
-        aiLayoutRow.spacing = 8
-        aiLayoutRow.addArrangedSubview(aiLayoutLbl)
-        aiLayoutRow.addArrangedSubview(aiLayoutPopUp)
-        let aiSpacer = NSView()
-        aiSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        aiLayoutRow.addArrangedSubview(aiSpacer)
-        aiLayoutRow.addArrangedSubview(autoCountLabel)
-        aiLayoutRow.heightAnchor.constraint(greaterThanOrEqualToConstant: LeafMetrics.controlHeightRegular).isActive = true
-
-        manualActionRow.orientation = .horizontal
-        manualActionRow.alignment = .centerY
-        manualActionRow.spacing = 6
-        let manSpacer = NSView()
-        manSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        manualActionRow.addArrangedSubview(manSpacer)
-        manualActionRow.addArrangedSubview(mixedActionBtn)
-
-        mixedDetailsStack.addArrangedSubview(aiLayoutRow)
-        mixedDetailsStack.addArrangedSubview(manualActionRow)
-        aiLayoutRow.widthAnchor.constraint(equalTo: mixedDetailsStack.widthAnchor).isActive = true
-        manualActionRow.widthAnchor.constraint(equalTo: mixedDetailsStack.widthAnchor).isActive = true
-        card1.addContentRow(mixedDetailsStack)
+        // Mixed layout per-page actions (engine selection lives in Left Sidebar before full-book scan)
+        mixedDetailsRow.orientation = .horizontal
+        mixedDetailsRow.alignment = .centerY
+        mixedDetailsRow.spacing = 6
+        mixedDetailsRow.translatesAutoresizingMaskIntoConstraints = false
+        let mixSpacer = NSView()
+        mixSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        mixedDetailsRow.addArrangedSubview(autoCountLabel)
+        mixedDetailsRow.addArrangedSubview(mixSpacer)
+        mixedDetailsRow.addArrangedSubview(redetectBtn)
+        mixedDetailsRow.addArrangedSubview(mixedActionBtn)
+        mixedDetailsRow.heightAnchor.constraint(greaterThanOrEqualToConstant: LeafMetrics.controlHeightRegular).isActive = true
+        card1.addContentRow(mixedDetailsRow)
 
         // IA mode sub-controls
         iaSectionStack.orientation = .vertical
@@ -696,18 +666,11 @@ final class StudioInspectorNSView: LeafFlippedView {
         cropBtn.titleText = (vm.drawMode == .crop) ? L10n.t("完成裁切", "Done") : L10n.t("页面裁切", "Crop")
         cropBtn.tone = (vm.drawMode == .crop || opts.crop != nil) ? .active : .secondary
 
-        mixedDetailsStack.isHidden = !showMixedSub
+        mixedDetailsRow.isHidden = !showMixedSub
         if showMixedSub {
-            let isManual = (opts.mixedMode == "manual")
-            let countText = L10n.t("\(opts.protectedRegions.count) 个区域", "\(opts.protectedRegions.count) regions")
-            aiLayoutRow.isHidden = false
-            manualActionRow.isHidden = !isManual
-            aiLayoutPopUp.selectedValue = isManual ? "manual" : (opts.aiLayoutDetect ? "ai" : "default")
-            autoCountLabel.stringValue = countText
-            if isManual {
-                mixedActionBtn.titleText = (vm.drawMode == .manualRegion) ? L10n.t("完成框选", "Done") : L10n.t("继续框选", "Draw")
-                mixedActionBtn.tone = (vm.drawMode == .manualRegion) ? .active : .secondary
-            }
+            autoCountLabel.stringValue = L10n.t("\(opts.protectedRegions.count) 个区域", "\(opts.protectedRegions.count) regions")
+            mixedActionBtn.titleText = (vm.drawMode == .manualRegion) ? L10n.t("完成框选", "Done") : L10n.t("手动框选", "Draw")
+            mixedActionBtn.tone = (vm.drawMode == .manualRegion) ? .active : .secondary
         }
 
         iaSectionStack.isHidden = !opts.iaMaskMode

@@ -342,6 +342,32 @@ final class DocumentStore {
 
     private func analyzePage(cgDoc: CGPDFDocument, page: Int, useANE: Bool = false, includeSkew: Bool = true) -> PageAnalysisResult? {
         guard let cgPage = cgDoc.page(at: page) else { return nil }
+        let useANEFast = useANE && VisionIntelligence.isDocLayoutModelAvailable
+
+        // Batch-scan fast path (includeSkew == false): rasterize directly to 800×800 RGBA in a single PDF draw,
+        // avoiding a 2400px RGBA buffer, CGImage wrapper, and second downscale.
+        if useANEFast && !includeSkew {
+            let sz = 800
+            var rgba800 = [UInt8](repeating: 255, count: sz * sz * 4)
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let rendered: Bool = rgba800.withUnsafeMutableBytes { buf in
+                guard let ctx = CGContext(
+                    data: buf.baseAddress,
+                    width: sz, height: sz,
+                    bitsPerComponent: 8,
+                    bytesPerRow: sz * 4,
+                    space: cs,
+                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+                ) else { return false }
+                ScanPipeline.drawPDFPage(cgPage, into: ctx, pixelWidth: sz, pixelHeight: sz, crisp1Bit: false)
+                return true
+            }
+            if rendered, let normRegions = VisionIntelligence.detectImageRegionsANE(rgba800: rgba800) {
+                let boxes = normRegions.map { PageAnalysisResult.Box(x: $0.x, y: $0.y, w: $0.w, h: $0.h) }
+                return PageAnalysisResult(page: page, detectedAngle: 0.0, regions: boxes)
+            }
+        }
+
         let (visW, visH) = ScanPipeline.visiblePageSize(cgPage: cgPage)
         let baseScale = ScanPipeline.nativeScaleForPage(cgPage: cgPage)
         let rawW = max(1, visW * baseScale)

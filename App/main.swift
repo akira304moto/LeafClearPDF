@@ -588,7 +588,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
 
-        // Pre-warm Metal pipelines + CoreML PP-DocLayoutV3 model in background so first use never stalls
+        // Pre-warm Metal pipelines + CoreML PP-DocLayoutV4 model in background so first use never stalls
         HardwareAccel.warmUpInBackground()
         VisionIntelligence.warmUpInBackground()
 
@@ -628,7 +628,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.removeItem(at: tmp.appendingPathComponent("LeafClearPDF-opt", isDirectory: true))
     }
 
-    @objc private func openModelManagerAction(_ sender: Any?) { Task { @MainActor in ModelManagerWindowController.shared.show() } }
+    @objc private func openModelManagerAction(_ sender: Any?) {
+        let parent = self.mainWindow?.window
+        Task { @MainActor in ModelManagerWindowController.shared.show(relativeTo: parent) }
+    }
     @objc private func openDocumentAction(_ sender: Any?) { mainWindow?.triggerOpenDialog() }
     @objc private func exportPrimaryAction(_ sender: Any?) { mainWindow?.triggerExportPrimary() }
     @objc private func exportOCRTextAction(_ sender: Any?) { mainWindow?.triggerExportOCRText() }
