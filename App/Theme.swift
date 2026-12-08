@@ -1008,7 +1008,7 @@ final class LeafConnectedCapsuleView: NSView {
         let idx = indexAt(pt)
         if hoveredIndex != idx {
             hoveredIndex = idx
-            toolTip = idx.flatMap { items[$0].toolTip }
+            toolTip = idx.flatMap { items.indices.contains($0) ? items[$0].toolTip : nil }
             needsDisplay = true
         }
     }
@@ -1021,7 +1021,7 @@ final class LeafConnectedCapsuleView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
-        if let idx = indexAt(pt), items[idx].isEnabled {
+        if let idx = indexAt(pt), items.indices.contains(idx), items[idx].isEnabled {
             pressedIndex = idx
             needsDisplay = true
         }
@@ -1032,7 +1032,7 @@ final class LeafConnectedCapsuleView: NSView {
         let target = pressedIndex
         pressedIndex = nil
         needsDisplay = true
-        if let idx = target, indexAt(pt) == idx, items[idx].isEnabled {
+        if let idx = target, indexAt(pt) == idx, items.indices.contains(idx), items[idx].isEnabled {
             items[idx].action()
         }
     }
@@ -1115,6 +1115,8 @@ final class LeafConnectedCapsuleView: NSView {
 final class LeafSegmentedControl<T: Hashable>: NSControl {
     var options: [(String, T)] {
         didSet {
+            guard !options.elementsEqual(oldValue, by: { $0.0 == $1.0 && $0.1 == $1.1 }) else { return }
+            thumbAnimator.stop()
             if let idx = options.firstIndex(where: { $0.1 == selectedValue }) {
                 animatedIndex = CGFloat(idx)
             }
@@ -1469,6 +1471,13 @@ struct LeafMenuOption {
     let action: () -> Void
 }
 
+private final class LeafMenuActionBox: NSObject {
+    let action: () -> Void
+    init(_ action: @escaping () -> Void) {
+        self.action = action
+    }
+}
+
 final class LeafActionMenuButton: NSControl {
     var titleText: String
     var systemImageName: String?
@@ -1489,7 +1498,6 @@ final class LeafActionMenuButton: NSControl {
     private var isHovered = false
     private var isPressed = false
     private var trackingAreaRef: NSTrackingArea?
-    private var activeActions: [() -> Void] = []
 
     override var isFlipped: Bool { true }
 
@@ -1546,13 +1554,12 @@ final class LeafActionMenuButton: NSControl {
         isPressed = true
         needsDisplay = true
         let opts = optionsProvider()
-        activeActions = opts.map(\.action)
         let menu = NSMenu()
         menu.autoenablesItems = false
-        for (i, opt) in opts.enumerated() {
+        for opt in opts {
             let item = NSMenuItem(title: opt.title, action: #selector(pickMenu(_:)), keyEquivalent: "")
             item.target = self
-            item.tag = i
+            item.representedObject = LeafMenuActionBox(opt.action)
             item.isEnabled = !opt.isDisabled
             if let sym = opt.systemImage {
                 item.image = LeafTheme.symbolImage(sym, pointSize: 12, weight: .medium)
@@ -1565,9 +1572,7 @@ final class LeafActionMenuButton: NSControl {
     }
 
     @objc private func pickMenu(_ sender: NSMenuItem) {
-        let i = sender.tag
-        guard i >= 0 && i < activeActions.count else { return }
-        activeActions[i]()
+        (sender.representedObject as? LeafMenuActionBox)?.action()
     }
 
     override func draw(_ dirtyRect: NSRect) {

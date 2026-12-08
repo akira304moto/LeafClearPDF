@@ -42,6 +42,7 @@ final class BookmarkEditorNSView: LeafFlippedView {
     private let emptyContainer = LeafEmptyStateView(style: .regular, symbolName: "doc.badge.plus", title: L10n.t("打开 PDF 后可在此编辑书签目录", "Open a PDF to edit bookmarks"))
 
     private var lastRenderSig: String = ""
+    private var lastToolbarSig: String = ""
     private var editingFocusPage: Bool = false
 
     init(vm: AppViewModel) {
@@ -333,33 +334,37 @@ final class BookmarkEditorNSView: LeafFlippedView {
         let hasClip = !vm.bookmarkClipboard.isEmpty
 
         textEditBtn.isEnabled = hasDoc
-        clipboardCapsule.items = [
-            LeafCapsuleSegmentItem(systemImage: "scissors", isEnabled: hasDoc && hasSel, fixedWidth: 32, toolTip: L10n.t("剪切选中书签 (⌘X)", "Cut selected bookmarks (⌘X)")) { [weak self] in
-                self?.vm.cutSelectedBookmarks()
-            },
-            LeafCapsuleSegmentItem(systemImage: "doc.on.doc", isEnabled: hasDoc && hasSel, fixedWidth: 32, toolTip: L10n.t("复制选中书签 (⌘C)", "Copy selected bookmarks (⌘C)")) { [weak self] in
-                self?.vm.copySelectedBookmarks()
-            },
-            LeafCapsuleSegmentItem(systemImage: "doc.on.clipboard", isEnabled: hasDoc && hasClip, fixedWidth: 32, toolTip: L10n.t("粘贴书签 (⌘V)", "Paste bookmarks (⌘V)")) { [weak self] in
-                self?.vm.pasteBookmarks()
-            }
-        ]
-        itemOpsCapsule.items = [
-            LeafCapsuleSegmentItem(systemImage: "plus", isEnabled: hasDoc, fixedWidth: 32, toolTip: L10n.t("新建书签", "New bookmark")) { [weak self] in
-                self?.vm.addBookmarkAtCurrentPage()
-            },
-            LeafCapsuleSegmentItem(systemImage: "trash", isEnabled: hasDoc && hasSel, fixedWidth: 32, toolTip: L10n.t("删除选中书签 (Delete)", "Delete selected bookmarks (Delete)")) { [weak self] in
-                self?.vm.deleteSelectedBookmarks()
-            }
-        ]
-        indentCapsule.items = [
-            LeafCapsuleSegmentItem(systemImage: "decrease.indent", isEnabled: hasDoc && hasSel, fixedWidth: 32, toolTip: L10n.t("升级 / 减少缩进 (⇧Tab)", "Outdent (⇧Tab)")) { [weak self] in
-                self?.vm.adjustBookmarkLevel(delta: -1)
-            },
-            LeafCapsuleSegmentItem(systemImage: "increase.indent", isEnabled: hasDoc && hasSel, fixedWidth: 32, toolTip: L10n.t("降级 / 增加缩进 (Tab)", "Indent (Tab)")) { [weak self] in
-                self?.vm.adjustBookmarkLevel(delta: 1)
-            }
-        ]
+        let toolbarSig = "\(hasDoc)|\(hasSel)|\(hasClip)|\(L10n.isChinese)"
+        if toolbarSig != lastToolbarSig {
+            lastToolbarSig = toolbarSig
+            clipboardCapsule.items = [
+                LeafCapsuleSegmentItem(systemImage: "scissors", isEnabled: hasDoc && hasSel, fixedWidth: 32, toolTip: L10n.t("剪切选中书签 (⌘X)", "Cut selected bookmarks (⌘X)")) { [weak self] in
+                    self?.vm.cutSelectedBookmarks()
+                },
+                LeafCapsuleSegmentItem(systemImage: "doc.on.doc", isEnabled: hasDoc && hasSel, fixedWidth: 32, toolTip: L10n.t("复制选中书签 (⌘C)", "Copy selected bookmarks (⌘C)")) { [weak self] in
+                    self?.vm.copySelectedBookmarks()
+                },
+                LeafCapsuleSegmentItem(systemImage: "doc.on.clipboard", isEnabled: hasDoc && hasClip, fixedWidth: 32, toolTip: L10n.t("粘贴书签 (⌘V)", "Paste bookmarks (⌘V)")) { [weak self] in
+                    self?.vm.pasteBookmarks()
+                }
+            ]
+            itemOpsCapsule.items = [
+                LeafCapsuleSegmentItem(systemImage: "plus", isEnabled: hasDoc, fixedWidth: 32, toolTip: L10n.t("新建书签", "New bookmark")) { [weak self] in
+                    self?.vm.addBookmarkAtCurrentPage()
+                },
+                LeafCapsuleSegmentItem(systemImage: "trash", isEnabled: hasDoc && hasSel, fixedWidth: 32, toolTip: L10n.t("删除选中书签 (Delete)", "Delete selected bookmarks (Delete)")) { [weak self] in
+                    self?.vm.deleteSelectedBookmarks()
+                }
+            ]
+            indentCapsule.items = [
+                LeafCapsuleSegmentItem(systemImage: "decrease.indent", isEnabled: hasDoc && hasSel, fixedWidth: 32, toolTip: L10n.t("升级 / 减少缩进 (⇧Tab)", "Outdent (⇧Tab)")) { [weak self] in
+                    self?.vm.adjustBookmarkLevel(delta: -1)
+                },
+                LeafCapsuleSegmentItem(systemImage: "increase.indent", isEnabled: hasDoc && hasSel, fixedWidth: 32, toolTip: L10n.t("降级 / 增加缩进 (Tab)", "Indent (Tab)")) { [weak self] in
+                    self?.vm.adjustBookmarkLevel(delta: 1)
+                }
+            ]
+        }
 
         offsetLabel.alphaValue = (hasDoc && hasBms) ? 1.0 : 0.45
         offsetCapsule.isEnabled = hasDoc && hasBms
@@ -367,29 +372,34 @@ final class BookmarkEditorNSView: LeafFlippedView {
         exportJsonBtn.isEnabled = hasDoc && hasBms
         saveLosslessBtn.isEnabled = hasDoc
 
-        if !hasDoc {
+        if !hasDoc || !hasBms {
+            if !lastRenderSig.isEmpty {
+                lastRenderSig = ""
+                hoveredRow = nil
+                for v in listStack.arrangedSubviews {
+                    listStack.removeArrangedSubview(v)
+                    v.removeFromSuperview()
+                }
+            }
             scrollView.isHidden = true
             emptyContainer.isHidden = false
-            emptyContainer.configure(
-                symbolName: "doc.badge.plus",
-                title: L10n.t("打开 PDF 后可编辑书签", "Open a PDF to Edit Bookmarks"),
-                actionTitle: L10n.t("选择 PDF 文件…", "Choose PDF File…"),
-                actionSymbol: "doc.badge.plus",
-                actionTone: .prominent
-            )
-            return
-        }
-
-        if !hasBms {
-            scrollView.isHidden = true
-            emptyContainer.isHidden = false
-            emptyContainer.configure(
-                symbolName: "bookmark",
-                title: L10n.t("当前文档暂无书签", "No Bookmarks Yet"),
-                actionTitle: L10n.t("添加第一条书签", "Add First Bookmark"),
-                actionSymbol: "plus",
-                actionTone: .prominent
-            )
+            if !hasDoc {
+                emptyContainer.configure(
+                    symbolName: "doc.badge.plus",
+                    title: L10n.t("打开 PDF 后可编辑书签", "Open a PDF to Edit Bookmarks"),
+                    actionTitle: L10n.t("选择 PDF 文件…", "Choose PDF File…"),
+                    actionSymbol: "doc.badge.plus",
+                    actionTone: .prominent
+                )
+            } else {
+                emptyContainer.configure(
+                    symbolName: "bookmark",
+                    title: L10n.t("当前文档暂无书签", "No Bookmarks Yet"),
+                    actionTitle: L10n.t("添加第一条书签", "Add First Bookmark"),
+                    actionSymbol: "plus",
+                    actionTone: .prominent
+                )
+            }
             return
         }
 
@@ -1232,11 +1242,13 @@ private final class BookmarkTextSheetWindow: NSWindow, NSDraggingDestination, NS
         let moreMenuBtn = LeafActionMenuButton(title: L10n.t("更多", "More"), systemImage: "ellipsis.circle") { [weak self] in
             guard let self else { return [] }
             return [
-                LeafMenuOption(title: L10n.t("载入当前书签", "Load Current Bookmarks"), systemImage: "arrow.counterclockwise") {
+                LeafMenuOption(title: L10n.t("载入当前书签", "Load Current Bookmarks"), systemImage: "arrow.counterclockwise") { [weak self] in
+                    guard let self else { return }
                     self.textView.string = BookmarkEngine.formatText(self.vm.bookmarks)
                     self.refreshPreview()
                 },
-                LeafMenuOption(title: L10n.t("导出 .txt…", "Export .txt…"), systemImage: "square.and.arrow.up") {
+                LeafMenuOption(title: L10n.t("导出 .txt…", "Export .txt…"), systemImage: "square.and.arrow.up") { [weak self] in
+                    guard let self else { return }
                     let panel = NSSavePanel()
                     panel.allowedContentTypes = [.plainText]
                     panel.nameFieldStringValue = "bookmarks.txt"
@@ -1248,12 +1260,14 @@ private final class BookmarkTextSheetWindow: NSWindow, NSDraggingDestination, NS
                         self.vm.showToast(L10n.t("已导出书签文本至 \(url.lastPathComponent)", "Exported bookmark text to \(url.lastPathComponent)"))
                     }
                 },
-                LeafMenuOption(title: L10n.t("复制全部文本", "Copy All Text"), systemImage: "doc.on.doc") {
+                LeafMenuOption(title: L10n.t("复制全部文本", "Copy All Text"), systemImage: "doc.on.doc") { [weak self] in
+                    guard let self else { return }
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(self.textView.string, forType: .string)
                     self.vm.showToast(L10n.t("已复制书签文本到剪贴板", "Copied bookmark text to clipboard"), kind: .info)
                 },
-                LeafMenuOption(title: L10n.t("清空编辑区", "Clear Editor"), systemImage: "trash") {
+                LeafMenuOption(title: L10n.t("清空编辑区", "Clear Editor"), systemImage: "trash") { [weak self] in
+                    guard let self else { return }
                     self.textView.string = ""
                     self.refreshPreview()
                 }

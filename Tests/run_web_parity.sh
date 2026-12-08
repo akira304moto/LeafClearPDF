@@ -15,6 +15,7 @@ clang -O3 -mcpu=native -c "$ROOT/Engine/NativeCore/image_dsp.c" -o "$OUT/image_d
 swiftc -O \
   -import-objc-header "$ROOT/Engine/NativeCore/LeafClearBridge.h" \
   "$ROOT/Engine/HardwareAccel.swift" \
+  "$ROOT/Engine/ModelManager.swift" \
   "$ROOT/Engine/VisionIntelligence.swift" \
   "$ROOT/Engine/RegionDetector.swift" \
   "$ROOT/Engine/DocumentStore.swift" \

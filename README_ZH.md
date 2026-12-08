@@ -52,8 +52,8 @@
 ```bash
 bash build.sh            # 编译并签名生成 build/LeafClear PDF.app
 bash App/pack_icon.sh    # （可选）重新生成应用图标 AppIcon.icns
-bash Tests/test.sh       # 运行 23 项原生引擎测试
-bash Tests/test.sh --gui # 运行全部引擎测试 + 18 项原生界面回归测试
+bash Tests/test.sh       # 运行 27 项原生引擎测试
+bash Tests/test.sh --gui # 运行全部引擎测试 + 22 项原生界面回归测试
 ```
 
 ## 项目结构

@@ -36,7 +36,7 @@ Losslessly extracts embedded images (JPG / JP2 / PNG / 1-bit monochrome) by recu
 | Shortcut | Action |
 | :--- | :--- |
 | `⌘1` – `⌘4` | Switch Scan / Bookmarks / Optimize / Extract |
-| `⌘⇧[` / `⌘⇧]` | Previous / Next open document |
+| `⌘⌥←` / `⌘⌥→`, `⌘⇧[` / `⌘⇧]` | Previous / Next open document |
 | `⌘O` / `⌘E` | Open PDF / Export current workspace |
 | `⌘Z` / `⌘⇧Z` | Undo / Redo |
 | Hold `Space` | Compare original on Scan canvas |
@@ -51,8 +51,8 @@ Requires macOS and Xcode Command Line Tools (`swiftc` and `clang`).
 ```bash
 bash build.sh            # Build and sign build/LeafClear PDF.app
 bash App/pack_icon.sh    # (Optional) Regenerate AppIcon.icns
-bash Tests/test.sh       # Run 23 native engine tests
-bash Tests/test.sh --gui # Run all engine tests + 18 pure AppKit GUI tests
+bash Tests/test.sh       # Run 27 native engine tests
+bash Tests/test.sh --gui # Run all engine tests + 22 pure AppKit GUI tests
 ```
 
 ## Layout Detection Model

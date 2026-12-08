@@ -38,6 +38,8 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
     private var session: URLSession?
     private var downloadTask: URLSessionDownloadTask?
     private var downloadCancelled = false
+    private var lastProgressNotifyTime: CFAbsoluteTime = 0
+    private var lastProgressNotifiedFrac: Double = -1
 
     var state: State {
         stateLock.lock()
@@ -112,6 +114,8 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
             return
         }
         downloadCancelled = false
+        lastProgressNotifyTime = 0
+        lastProgressNotifiedFrac = -1
         stateLock.unlock()
 
         let targetURL = customURL ?? Self.layoutModelDownloadURL
@@ -149,7 +153,19 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
     }
 
     func importLocalModel(from sourceURL: URL) {
-        setState(.installing)
+        stateLock.lock()
+        switch _state {
+        case .downloading, .installing:
+            stateLock.unlock()
+            return
+        default:
+            break
+        }
+        _state = .installing
+        stateLock.unlock()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             do {
@@ -200,10 +216,36 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
     ) {
         let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : 0
         let prog = expected > 0 ? min(1.0, max(0.0, Double(totalBytesWritten) / Double(expected))) : 0.0
-        setState(.downloading(progress: prog, receivedBytes: totalBytesWritten, totalBytes: expected))
+        let now = CFAbsoluteTimeGetCurrent()
+
+        stateLock.lock()
+        guard self.downloadTask === downloadTask, !downloadCancelled else {
+            stateLock.unlock()
+            return
+        }
+        let shouldNotify = (now - lastProgressNotifyTime >= 0.05)
+            || (abs(prog - lastProgressNotifiedFrac) >= 0.01)
+            || (expected > 0 && totalBytesWritten >= expected)
+        _state = .downloading(progress: prog, receivedBytes: totalBytesWritten, totalBytes: expected)
+        if shouldNotify {
+            lastProgressNotifyTime = now
+            lastProgressNotifiedFrac = prog
+        }
+        stateLock.unlock()
+
+        if shouldNotify {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+            }
+        }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        stateLock.lock()
+        let isCurrent = (self.downloadTask === downloadTask) && !downloadCancelled
+        stateLock.unlock()
+        guard isCurrent else { return }
+
         if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             setState(.failed("HTTP \(http.statusCode)"))
             return
@@ -234,11 +276,18 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         stateLock.lock()
-        if downloadTask === task {
-            downloadTask = nil
+        let isCurrentTask = (downloadTask === task)
+        if !isCurrentTask {
+            stateLock.unlock()
+            return
         }
+        downloadTask = nil
+        let finishedSession = self.session
+        self.session = nil
         let cancelled = downloadCancelled
         stateLock.unlock()
+
+        finishedSession?.finishTasksAndInvalidate()
 
         if let err = error as NSError? {
             if cancelled || (err.domain == NSURLErrorDomain && err.code == NSURLErrorCancelled) {
@@ -251,14 +300,18 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
 
     // MARK: - Native ZIP Extractor & Model Installation
 
+    static func extractZipArchive(_ zipURL: URL, to destDir: URL) throws {
+        let data = try Data(contentsOf: zipURL, options: .mappedIfSafe)
+        try extractZipData(data, to: destDir)
+    }
+
     private func installFromZip(_ zipURL: URL) throws {
         let fm = FileManager.default
         let stageDir = fm.temporaryDirectory.appendingPathComponent("LeafClearModelStage-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: stageDir) }
 
-        let data = try Data(contentsOf: zipURL, options: .mappedIfSafe)
-        try Self.extractZipData(data, to: stageDir)
+        try Self.extractZipArchive(zipURL, to: stageDir)
 
         if let foundModel = Self.findModelDirectory(in: stageDir) {
             try installFromDirectory(foundModel)
@@ -308,6 +361,7 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
         let totalEntries = Int(readU16(eocdOff + 10))
         var cdOff = Int(readU32(eocdOff + 16))
         let destStandard = destDir.standardizedFileURL.path
+        let destPrefix = destStandard.hasSuffix("/") ? destStandard : destStandard + "/"
 
         for _ in 0..<totalEntries {
             guard cdOff + 46 <= count, readU32(cdOff) == 0x02014b50 else {
@@ -327,12 +381,18 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
             let entryName = String(data: nameData, encoding: .utf8) ?? ""
             cdOff = nameStart + nameLen + extraLen + commentLen
 
-            if entryName.isEmpty || entryName.hasPrefix("__MACOSX/") || entryName.contains("..") {
+            if entryName.isEmpty || entryName.hasPrefix("__MACOSX/") {
                 continue
+            }
+            let components = entryName.split(separator: "/", omittingEmptySubsequences: true)
+            if entryName.hasPrefix("/") || components.contains("..") {
+                throw NSError(domain: "LeafClearPDF.ModelManager", code: 29, userInfo: [NSLocalizedDescriptionKey: "Unsafe ZIP path: \(entryName)"])
             }
 
             let outURL = destDir.appendingPathComponent(entryName).standardizedFileURL
-            guard outURL.path.hasPrefix(destStandard) else { continue }
+            guard outURL.path == destStandard || outURL.path.hasPrefix(destPrefix) else {
+                throw NSError(domain: "LeafClearPDF.ModelManager", code: 29, userInfo: [NSLocalizedDescriptionKey: "Unsafe ZIP path outside destination: \(entryName)"])
+            }
 
             if entryName.hasSuffix("/") {
                 try fm.createDirectory(at: outURL, withIntermediateDirectories: true)
@@ -389,11 +449,13 @@ final class ModelManager: NSObject, URLSessionDownloadDelegate {
         try fm.createDirectory(at: Self.modelsDirectory, withIntermediateDirectories: true)
         let dest = Self.layoutModelURL
         let backup = Self.modelsDirectory.appendingPathComponent(".tmp-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: backup) }
         try fm.copyItem(at: sourceModelDir, to: backup)
         if fm.fileExists(atPath: dest.path) {
-            try fm.removeItem(at: dest)
+            _ = try fm.replaceItemAt(dest, withItemAt: backup)
+        } else {
+            try fm.moveItem(at: backup, to: dest)
         }
-        try fm.moveItem(at: backup, to: dest)
     }
 
     private static func findModelDirectory(in root: URL) -> URL? {

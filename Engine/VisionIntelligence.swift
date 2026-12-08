@@ -50,10 +50,13 @@ enum VisionIntelligence {
         return raw.compactMap { $0 }
     }
 
-    /// Returns the URL of the available PP-DocLayoutV4 model if installed.
+    /// Returns the URL of the available PP-DocLayoutV4 model if installed and valid.
     static var activeLayoutModelURL: URL? {
         for candidate in layoutModelCandidates() {
-            if FileManager.default.fileExists(atPath: candidate.path) {
+            let ext = candidate.pathExtension.lowercased()
+            if ext == "mlpackage" {
+                if ModelManager.isValidMLPackageDirectory(candidate) { return candidate }
+            } else if ModelManager.isValidModelDirectory(candidate) {
                 return candidate
             }
         }
@@ -66,18 +69,51 @@ enum VisionIntelligence {
         return "PP-DocLayoutV4"
     }
 
+    private static func compiledCacheURL(for packageURL: URL) -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let baseDir = caches.appendingPathComponent("LeafClearPDF/CompiledModels", isDirectory: true)
+        let attrs = try? FileManager.default.attributesOfItem(atPath: packageURL.appendingPathComponent("Manifest.json").path)
+        let mtime = Int((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)
+        let stem = packageURL.deletingPathExtension().lastPathComponent
+        return baseDir.appendingPathComponent("\(stem)_\(mtime).mlmodelc", isDirectory: true)
+    }
+
     private static func loadLayoutModel() -> MLModel? {
         modelLock.lock()
         defer { modelLock.unlock() }
         if didAttemptLoadModel { return cachedLayoutModel }
         didAttemptLoadModel = true
 
+        let fm = FileManager.default
         for candidate in layoutModelCandidates() {
-            guard FileManager.default.fileExists(atPath: candidate.path) else { continue }
+            let isPackage = candidate.pathExtension.lowercased() == "mlpackage"
+            let valid = isPackage
+                ? ModelManager.isValidMLPackageDirectory(candidate)
+                : ModelManager.isValidModelDirectory(candidate)
+            guard valid else { continue }
             do {
                 let modelURL: URL
-                if candidate.pathExtension == "mlpackage" {
-                    modelURL = try MLModel.compileModel(at: candidate)
+                if isPackage {
+                    let cachedURL = compiledCacheURL(for: candidate)
+                    if ModelManager.isValidModelDirectory(cachedURL) {
+                        modelURL = cachedURL
+                    } else {
+                        let compiled = try MLModel.compileModel(at: candidate)
+                        try? fm.createDirectory(at: cachedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        if fm.fileExists(atPath: cachedURL.path) {
+                            _ = try? fm.replaceItemAt(cachedURL, withItemAt: compiled)
+                            try? fm.removeItem(at: compiled)
+                        } else {
+                            do {
+                                try fm.moveItem(at: compiled, to: cachedURL)
+                            } catch {
+                                try? fm.removeItem(at: compiled)
+                                throw error
+                            }
+                        }
+                        modelURL = ModelManager.isValidModelDirectory(cachedURL) ? cachedURL : compiled
+                    }
                 } else {
                     modelURL = candidate
                 }
@@ -655,7 +691,7 @@ enum VisionIntelligence {
 
     /// Snaps a coarse neural bounding box tightly onto the actual illustration or shaded-card pixel edges
     /// (same paper-luminance & chroma criteria and 0.002 margin as `RegionDetector`).
-    private static func snapBoxToPixelEdges(
+    static func snapBoxToPixelEdges(
         _ box: NormalizedRect,
         rgba: [UInt8],
         width w: Int,
@@ -736,8 +772,9 @@ enum VisionIntelligence {
             while e < maxExpY && y0 > minAllowedY0 {
                 if rowCount(y0 - 1, x0, x1) >= needRow { y0 -= 1; e += 1; whiteRun = 0 }
                 else if whiteRun < gapBridge && y0 - 1 > minAllowedY0 { y0 -= 1; e += 1; whiteRun += 1 }
-                else { y0 += whiteRun; break }
+                else { y0 += whiteRun; whiteRun = 0; break }
             }
+            if whiteRun > 0 { y0 += whiteRun }
         } else {
             var s = 0
             while s < maxShrinkY && y0 + 1 < y1 && rowCount(y0, x0, x1) < shrinkNeedRow {
@@ -750,8 +787,9 @@ enum VisionIntelligence {
             while e < maxExpY && y1 < maxAllowedY1 {
                 if rowCount(y1 + 1, x0, x1) >= needRow { y1 += 1; e += 1; whiteRun = 0 }
                 else if whiteRun < gapBridge && y1 + 1 < maxAllowedY1 { y1 += 1; e += 1; whiteRun += 1 }
-                else { y1 -= whiteRun; break }
+                else { y1 -= whiteRun; whiteRun = 0; break }
             }
+            if whiteRun > 0 { y1 -= whiteRun }
         } else {
             var s = 0
             while s < maxShrinkY && y1 - 1 > y0 && rowCount(y1, x0, x1) < shrinkNeedRow {
@@ -764,8 +802,9 @@ enum VisionIntelligence {
             while e < maxExpX && x0 > 0 {
                 if colCount(x0 - 1, y0, y1) >= needCol { x0 -= 1; e += 1; whiteRun = 0 }
                 else if whiteRun < gapBridge && x0 - 1 > 0 { x0 -= 1; e += 1; whiteRun += 1 }
-                else { x0 += whiteRun; break }
+                else { x0 += whiteRun; whiteRun = 0; break }
             }
+            if whiteRun > 0 { x0 += whiteRun }
         } else {
             var s = 0
             while s < maxShrinkX && x0 + 1 < x1 && colCount(x0, y0, y1) < shrinkNeedCol {
@@ -778,8 +817,9 @@ enum VisionIntelligence {
             while e < maxExpX && x1 < w - 1 {
                 if colCount(x1 + 1, y0, y1) >= needCol { x1 += 1; e += 1; whiteRun = 0 }
                 else if whiteRun < gapBridge && x1 + 1 < w - 1 { x1 += 1; e += 1; whiteRun += 1 }
-                else { x1 -= whiteRun; break }
+                else { x1 -= whiteRun; whiteRun = 0; break }
             }
+            if whiteRun > 0 { x1 -= whiteRun }
         } else {
             var s = 0
             while s < maxShrinkX && x1 - 1 > x0 && colCount(x1, y0, y1) < shrinkNeedCol {
@@ -945,27 +985,60 @@ extension ScanPipeline {
                         let h = max(64, Int((visH * targetScale).rounded()))
                         let cs = CGColorSpaceCreateDeviceRGB()
                         let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-                        if let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs, bitmapInfo: info) {
-                            drawPDFPage(cgPage, into: ctx, pixelWidth: w, pixelHeight: h, crisp1Bit: false)
-                            if var cgImg = ctx.makeImage() {
-                                if let crop = effOpts.crop {
-                                    let cx = max(0, min(w - 1, Int((crop.x * Double(w)).rounded())))
-                                    let cy = max(0, min(h - 1, Int((crop.y * Double(h)).rounded())))
-                                    let cw = max(16, min(w - cx, Int((crop.w * Double(w)).rounded())))
-                                    let ch = max(16, min(h - cy, Int((crop.h * Double(h)).rounded())))
-                                    if let cropped = cgImg.cropping(to: CGRect(x: cx, y: cy, width: cw, height: ch)) {
-                                        cgImg = cropped
-                                    }
-                                }
-                                let boxes = VisionIntelligence.recognizeText(cgImage: cgImg, accurate: true)
-                                let formatted = VisionIntelligence.formatPageText(boxes)
-                                lock.lock()
-                                pageTexts[idx] = formatted
-                                completed += 1
-                                let done = completed
-                                lock.unlock()
-                                progress?(done, count, "第 \(pageNum) 页 OCR 完成 (\(done)/\(count))")
+                        let needsRotate = effOpts.autoRotate || abs(effOpts.manualAngle) > 0.02
+                        var ocrCGImg: CGImage?
+                        if needsRotate {
+                            var rgba = [UInt32](repeating: 0xFFFFFFFF, count: w * h)
+                            let drew = rgba.withUnsafeMutableBytes { buf -> Bool in
+                                guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs, bitmapInfo: info) else { return false }
+                                drawPDFPage(cgPage, into: ctx, pixelWidth: w, pixelHeight: h, crisp1Bit: false)
+                                return true
                             }
+                            if drew {
+                                var angle = Float(effOpts.manualAngle)
+                                if effOpts.autoRotate {
+                                    var gray = [UInt8](repeating: 255, count: w * h)
+                                    rgba.withUnsafeBufferPointer { s in
+                                        gray.withUnsafeMutableBufferPointer { d in
+                                            lc_gray_rgba(s.baseAddress, d.baseAddress, Int32(w * h))
+                                        }
+                                    }
+                                    angle += gray.withUnsafeBufferPointer { lc_estimate_skew($0.baseAddress, Int32(w), Int32(h)) }
+                                }
+                                if abs(angle) > 0.02 {
+                                    var rotated = [UInt32](repeating: 0xFFFFFFFF, count: w * h)
+                                    rgba.withUnsafeBufferPointer { s in
+                                        rotated.withUnsafeMutableBufferPointer { d in
+                                            lc_rotate_rgba(s.baseAddress, d.baseAddress, Int32(w), Int32(h), angle, 0xFFFFFFFF)
+                                        }
+                                    }
+                                    rgba = rotated
+                                }
+                                ocrCGImg = makeRGBACGImage(rgba: rgba, width: w, height: h)
+                            }
+                        } else if let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs, bitmapInfo: info) {
+                            drawPDFPage(cgPage, into: ctx, pixelWidth: w, pixelHeight: h, crisp1Bit: false)
+                            ocrCGImg = ctx.makeImage()
+                        }
+
+                        if var cgImg = ocrCGImg {
+                            if let crop = effOpts.crop {
+                                let cx = max(0, min(w - 1, Int((crop.x * Double(w)).rounded())))
+                                let cy = max(0, min(h - 1, Int((crop.y * Double(h)).rounded())))
+                                let cw = max(16, min(w - cx, Int((crop.w * Double(w)).rounded())))
+                                let ch = max(16, min(h - cy, Int((crop.h * Double(h)).rounded())))
+                                if let cropped = cgImg.cropping(to: CGRect(x: cx, y: cy, width: cw, height: ch)) {
+                                    cgImg = cropped
+                                }
+                            }
+                            let boxes = VisionIntelligence.recognizeText(cgImage: cgImg, accurate: true)
+                            let formatted = VisionIntelligence.formatPageText(boxes)
+                            lock.lock()
+                            pageTexts[idx] = formatted
+                            completed += 1
+                            let done = completed
+                            lock.unlock()
+                            progress?(done, count, "第 \(pageNum) 页 OCR 完成 (\(done)/\(count))")
                         }
                     }
                 }

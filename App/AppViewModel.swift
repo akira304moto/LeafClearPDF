@@ -82,6 +82,7 @@ struct DocumentSession: Identifiable {
     var bookmarks: [BookmarkItem]
     var pagesWithImages: Set<Int>
     var hasBatchAnalyzed: Bool
+    var showFilterBar: Bool
     var thumbnails: [Int: CGImage]
     var undoStack: [StudioSnapshot]
     var redoStack: [StudioSnapshot]
@@ -127,6 +128,7 @@ final class AppViewModel: ObservableObject {
     @Published var batchAnalyzeProgress: Double = 0
     var batchAnalyzeToken: TaskCancelToken? = nil
     var batchAnalyzeDocId: String? = nil
+    var isBatchAnalyzingCurrentDoc: Bool { isBatchAnalyzing && batchAnalyzeDocId == docInfo?.docId }
 
     // Scan optimization parameters (default + per-page overrides)
     @Published var defaultOptions: ScanExportOptions = ScanExportOptions()
@@ -145,6 +147,7 @@ final class AppViewModel: ObservableObject {
     @Published var panOffset: CGSize = .zero
     @Published var detectedAngleText: String = ""
     @Published var currentPageNativeDimText: String = ""
+    var currentPageExpectedUpscale: Double = 1.0
     @Published var thumbnails: [Int: CGImage] = [:]
     var thumbInFlight: Set<Int> = []
     var renderTicket: Int = 0
@@ -203,8 +206,13 @@ final class AppViewModel: ObservableObject {
 
     private var toastWorkItem: DispatchWorkItem?
     let renderQueue = DispatchQueue(label: "com.local.LeafClearPDF.preview", qos: .userInitiated)
-    let thumbQueue = DispatchQueue(label: "com.local.LeafClearPDF.thumbs", qos: .utility, attributes: .concurrent)
-    private let thumbSemaphore = DispatchSemaphore(value: 4)
+    let thumbOperationQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "com.local.LeafClearPDF.thumbs"
+        q.qualityOfService = .utility
+        q.maxConcurrentOperationCount = 4
+        return q
+    }()
     private let ticketLock = NSLock()
     private nonisolated(unsafe) var latestRenderTicket: Int = 0
 
@@ -307,6 +315,7 @@ final class AppViewModel: ObservableObject {
         sessions[idx].bookmarks = bookmarks
         sessions[idx].pagesWithImages = pagesWithImages
         sessions[idx].hasBatchAnalyzed = hasBatchAnalyzed
+        sessions[idx].showFilterBar = showFilterBar
         sessions[idx].thumbnails = thumbnails
         sessions[idx].undoStack = undoStack
         sessions[idx].redoStack = redoStack
@@ -334,6 +343,7 @@ final class AppViewModel: ObservableObject {
         editingBookmarkID = nil
         pagesWithImages = session.pagesWithImages
         hasBatchAnalyzed = session.hasBatchAnalyzed
+        showFilterBar = session.showFilterBar
         thumbFilter = .all
         thumbnails = session.thumbnails
         thumbInFlight = []
@@ -386,10 +396,15 @@ final class AppViewModel: ObservableObject {
             batchAnalyzeProgress = 0
         }
         DocumentStore.shared.close(docId: removed.info.docId)
-        let extractStagingDir = FileManager.default.temporaryDirectory
+        let tmpBase = FileManager.default.temporaryDirectory
+        let extractStagingDir = tmpBase
             .appendingPathComponent("LeafClearPDF-extract", isDirectory: true)
             .appendingPathComponent(removed.info.docId, isDirectory: true)
         try? FileManager.default.removeItem(at: extractStagingDir)
+        let optStagingDir = tmpBase
+            .appendingPathComponent("LeafClearPDF-opt", isDirectory: true)
+            .appendingPathComponent(removed.info.docId, isDirectory: true)
+        try? FileManager.default.removeItem(at: optStagingDir)
 
         if activeSessionID == sessionID {
             if let next = sessions.indices.contains(idx) ? sessions[idx] : sessions.last {
@@ -431,6 +446,7 @@ final class AppViewModel: ObservableObject {
                 panOffset = .zero
                 detectedAngleText = ""
                 currentPageNativeDimText = ""
+                currentPageExpectedUpscale = 1.0
                 thumbnails = [:]
                 thumbInFlight = []
 
@@ -501,6 +517,7 @@ final class AppViewModel: ObservableObject {
                 bookmarks: bms,
                 pagesWithImages: [],
                 hasBatchAnalyzed: false,
+                showFilterBar: false,
                 thumbnails: [:],
                 undoStack: [],
                 redoStack: [],
@@ -732,19 +749,12 @@ final class AppViewModel: ObservableObject {
 
     /// True when the current mono page's upscale & detailEnhance match the smart preset target.
     var isSmartPresetActive: Bool {
-        guard activeOptions.mode == "mono",
-              abs(activeOptions.detailEnhance - 5.0) < 0.01,
-              let docId = docInfo?.docId,
-              let entry = DocumentStore.shared.entry(for: docId),
-              let cgPage = entry.cgDoc.page(at: currentPage) else {
+        guard docInfo != nil,
+              activeOptions.mode == "mono",
+              abs(activeOptions.detailEnhance - 5.0) < 0.01 else {
             return false
         }
-        let (visW, visH) = ScanPipeline.visiblePageSize(cgPage: cgPage)
-        let bs = ScanPipeline.nativeScaleForPage(cgPage: cgPage)
-        let sh = Double(min(visW, visH) * bs)
-        let r = 2500.0 / max(1.0, sh)
-        let expectedUp = max(1.0, min(3.0, (r * 10.0).rounded() / 10.0))
-        return abs(activeOptions.upscale - expectedUp) < 0.05
+        return abs(activeOptions.upscale - currentPageExpectedUpscale) < 0.05
     }
 
     /// 1:1 port of v35.html #spb smart preset:
@@ -824,11 +834,16 @@ final class AppViewModel: ObservableObject {
               let entry = DocumentStore.shared.entry(for: docId),
               let cgPage = entry.cgDoc.page(at: currentPage) else {
             currentPageNativeDimText = ""
+            currentPageExpectedUpscale = 1.0
             return
         }
         let (visW, visH) = ScanPipeline.visiblePageSize(cgPage: cgPage)
+        let nativeScale = ScanPipeline.nativeScaleForPage(cgPage: cgPage)
+        let sh = Double(min(visW, visH) * nativeScale)
+        currentPageExpectedUpscale = max(1.0, min(3.0, ((2500.0 / max(1.0, sh)) * 10.0).rounded() / 10.0))
+
         let baseScale: CGFloat = (activeOptions.dpi <= 0)
-            ? ScanPipeline.nativeScaleForPage(cgPage: cgPage)
+            ? nativeScale
             : CGFloat(activeOptions.dpi) / 72.0
         let isIAColorScale = (activeOptions.iaMaskMode && activeOptions.mode != "mono")
         let upFactor = isIAColorScale ? max(0.1, min(2.0, activeOptions.colorUpscale)) : max(1.0, min(3.0, activeOptions.upscale))
@@ -899,10 +914,7 @@ final class AppViewModel: ObservableObject {
         if thumbnails[page] != nil || thumbInFlight.contains(page) { return }
         thumbInFlight.insert(page)
         let opts = ScanExportOptions()
-        let sem = thumbSemaphore
-        thumbQueue.async { [weak self] in
-            sem.wait()
-            defer { sem.signal() }
+        thumbOperationQueue.addOperation { [weak self] in
             let img = autoreleasepool {
                 DocumentStore.shared.renderCGImage(docId: docId, page: page, dpi: 36, options: opts, compareOriginal: true)
             }
@@ -993,9 +1005,10 @@ final class AppViewModel: ObservableObject {
         guard let docId = docInfo?.docId else { return }
         let page = currentPage
         let useANE = activeOptions.aiLayoutDetect
-        showToast(useANE ? L10n.t("正在使用 ANE 智能检测第 \(page) 页偏斜与图文区域…", "Detecting skew & layout on page \(page) with ANE…") : L10n.t("正在检测第 \(page) 页偏斜与图文区域…", "Detecting skew & layout on page \(page)…"))
+        let detectSkew = activeOptions.autoRotate
+        showToast(useANE ? L10n.t("正在使用 ANE 智能检测第 \(page) 页图文区域…", "Detecting layout on page \(page) with ANE…") : L10n.t("正在检测第 \(page) 页图文区域…", "Detecting layout on page \(page)…"))
         renderQueue.async { [weak self] in
-            let res = DocumentStore.shared.analyzePage(docId: docId, page: page, useANE: useANE)
+            let res = DocumentStore.shared.analyzePage(docId: docId, page: page, useANE: useANE, includeSkew: detectSkew)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.docInfo?.docId == docId, self.currentPage == page else { return }
                 guard let res else {
@@ -1016,14 +1029,13 @@ final class AppViewModel: ObservableObject {
                         opts.mixedLayout = true
                     }
                     opts.protectedRegions = newRegions
-                    if abs(res.detectedAngle) > 0.02 && !opts.autoRotate {
-                        opts.manualAngle = max(-8, min(8, res.detectedAngle))
-                    }
                 }
                 if newRegions.isEmpty {
                     self.showToast(L10n.t("未检测到插图区（可切换手动框选或在重扫菜单切换识别引擎）", "No illustrations detected"), kind: .info)
-                } else {
+                } else if self.activeOptions.autoRotate {
                     self.showToast(L10n.t("检测到 \(newRegions.count) 个插图区，偏斜 \(String(format: "%.2f°", res.detectedAngle))", "Found \(newRegions.count) regions, skew \(String(format: "%.2f°", res.detectedAngle))"))
+                } else {
+                    self.showToast(L10n.t("检测到 \(newRegions.count) 个插图区", "Found \(newRegions.count) illustration regions"))
                 }
             }
         }
@@ -1050,7 +1062,10 @@ final class AppViewModel: ObservableObject {
         guard let docId = docInfo?.docId, let total = docInfo?.pageCount, total > 0 else { return }
         if isBatchAnalyzing {
             batchAnalyzeToken?.cancel()
+            batchAnalyzeToken = nil
+            batchAnalyzeDocId = nil
             isBatchAnalyzing = false
+            batchAnalyzeProgress = 0
             showToast(L10n.t("已停止全书图文预检", "Stopped document layout scan"))
             return
         }
@@ -1065,38 +1080,62 @@ final class AppViewModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let found = DocumentStore.shared.detectPagesWithImages(docId: docId, useANE: useANE, cancelToken: token) { done, tot in
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.docInfo?.docId == docId else { return }
+                    guard let self, self.batchAnalyzeToken === token else { return }
                     self.batchAnalyzeProgress = tot > 0 ? Double(done) / Double(tot) : 0
                 }
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                if self.batchAnalyzeDocId == docId {
-                    self.isBatchAnalyzing = false
+                if self.batchAnalyzeToken === token {
+                    self.batchAnalyzeToken = nil
                     self.batchAnalyzeDocId = nil
+                    self.isBatchAnalyzing = false
+                    self.batchAnalyzeProgress = 0
                 }
-                guard self.docInfo?.docId == docId, !token.isCancelled else { return }
-                self.pushUndoSnapshot()
-                self.pagesWithImages = Set(found.keys)
-                self.hasBatchAnalyzed = true
-                self.showFilterBar = true
-                for p in 1...total {
-                    if let regions = found[p], !regions.isEmpty {
-                        var dst = self.pageOverrides[p] ?? self.defaultOptions
-                        if dst.mixedMode != "manual" {
-                            dst.mixedLayout = true
-                            dst.protectedRegions = regions
+                guard !token.isCancelled else { return }
+
+                if self.docInfo?.docId == docId {
+                    self.pushUndoSnapshot()
+                    self.pagesWithImages = Set(found.keys)
+                    self.hasBatchAnalyzed = true
+                    self.showFilterBar = true
+                    for p in 1...total {
+                        if let regions = found[p], !regions.isEmpty {
+                            var dst = self.pageOverrides[p] ?? self.defaultOptions
+                            if dst.mixedMode != "manual" {
+                                dst.mixedLayout = true
+                                dst.protectedRegions = regions
+                                self.pageOverrides[p] = dst
+                            }
+                        } else if var dst = self.pageOverrides[p], dst.mixedMode != "manual" {
+                            dst.protectedRegions = []
                             self.pageOverrides[p] = dst
                         }
-                    } else if var dst = self.pageOverrides[p], dst.mixedMode != "manual" {
-                        dst.protectedRegions = []
-                        self.pageOverrides[p] = dst
                     }
+                    self.optionsRevision &+= 1
+                    self.activeOptions = self.effectiveOptions(for: self.currentPage)
+                    self.refreshPreview()
+                    self.showToast(L10n.t("全书预检完成：发现 \(found.count) 页含插图（共 \(total) 页）", "Scan complete: \(found.count) of \(total) pages contain illustrations"))
+                } else if let idx = self.sessions.firstIndex(where: { $0.info.docId == docId }) {
+                    self.sessions[idx].pagesWithImages = Set(found.keys)
+                    self.sessions[idx].hasBatchAnalyzed = true
+                    self.sessions[idx].showFilterBar = true
+                    let defOpts = self.sessions[idx].defaultOptions
+                    for p in 1...total {
+                        if let regions = found[p], !regions.isEmpty {
+                            var dst = self.sessions[idx].pageOverrides[p] ?? defOpts
+                            if dst.mixedMode != "manual" {
+                                dst.mixedLayout = true
+                                dst.protectedRegions = regions
+                                self.sessions[idx].pageOverrides[p] = dst
+                            }
+                        } else if var dst = self.sessions[idx].pageOverrides[p], dst.mixedMode != "manual" {
+                            dst.protectedRegions = []
+                            self.sessions[idx].pageOverrides[p] = dst
+                        }
+                    }
+                    self.showToast(L10n.t("后台标签页「\(self.sessions[idx].info.name)」全书预检完成：\(found.count) 页含插图", "Background scan complete for \(self.sessions[idx].info.name): \(found.count) illustration pages"))
                 }
-                self.optionsRevision &+= 1
-                self.activeOptions = self.effectiveOptions(for: self.currentPage)
-                self.refreshPreview()
-                self.showToast(L10n.t("全书预检完成：发现 \(found.count) 页含插图（共 \(total) 页）", "Scan complete: \(found.count) of \(total) pages contain illustrations"))
             }
         }
     }

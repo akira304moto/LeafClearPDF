@@ -4,7 +4,9 @@ import path from 'path';
 import { spawn, execFileSync } from 'child_process';
 import crypto from 'crypto';
 
-const WEB_DIR = '/Users/andyw/Documents/Vibe/LeafClear PDF/Legacy/Web';
+const WEB_DIR = fs.existsSync('/Users/andyw/Documents/Vibe/LeafClear PDF/Legacy/Web')
+  ? '/Users/andyw/Documents/Vibe/LeafClear PDF/Legacy/Web'
+  : '/Users/andyw/Documents/Vibe/LeafClear PDF/Legacy';
 const TEST_DIR = '/Users/andyw/Documents/Vibe/LeafClear PDF/测试用例';
 const OUT_ROOT = '/tmp/lc_parity_work/web';
 const DL_DIR = '/tmp/lc_parity_work/downloads';
@@ -580,9 +582,10 @@ async function runAll() {
     fs.writeFileSync(path.join(OUT_ROOT, 'manifest.json'), JSON.stringify(manifest, null, 2));
     console.log('\nWeb Oracle complete! Manifest written to', path.join(OUT_ROOT, 'manifest.json'));
   } finally {
-    chrome.kill('SIGKILL');
-    server.close();
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    try { chrome.kill('SIGKILL'); } catch {}
+    try { server.close(); } catch {}
+    await new Promise(r => setTimeout(r, 150));
+    try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
   }
 }
 

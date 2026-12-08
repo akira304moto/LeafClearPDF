@@ -192,7 +192,7 @@ final class NativePDFWriter {
                     var hex = ""
                     hex.reserveCapacity(utf16.count * 4)
                     for u in utf16 {
-                        hex += String(format: "%04X", u)
+                        Self.appendHexUInt16(u, to: &hex)
                     }
                     contentLines.append(String(format: "%.1f Tz %.3f 0 0 %.3f %.3f %.3f Tm <%@> Tj", hScale, fontSize, fontSize, xPt, yPt, hex))
                 }
@@ -237,39 +237,67 @@ final class NativePDFWriter {
             writer.objects[catalogId - 1] = Data("<< /Type /Catalog /Pages \(pagesId) 0 R /PageLayout /OneColumn\(openActionStr) /PageMode /UseNone >>".utf8)
         }
 
-        // Serialize PDF 1.4 binary
-        var out = Data()
-        out.append(Data("%PDF-1.4\n%\u{00E2}\u{00E3}\u{00CF}\u{00D3}\n".utf8))
-
-        var offsets: [Int] = [0]
-        offsets.reserveCapacity(writer.objects.count + 1)
-
-        for (i, objData) in writer.objects.enumerated() {
-            offsets.append(out.count)
-            out.append(Data("\(i + 1) 0 obj\n".utf8))
-            out.append(objData)
-            out.append(Data("\nendobj\n".utf8))
+        // Serialize PDF 1.4 binary via streaming atomic temp file (avoids duplicating full PDF in RAM)
+        let fm = FileManager.default
+        let destDir = url.deletingLastPathComponent()
+        try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
+        let tmpURL = destDir.appendingPathComponent(".leafclear_pdf_\(UUID().uuidString).pdf")
+        defer { try? fm.removeItem(at: tmpURL) }
+        guard fm.createFile(atPath: tmpURL.path, contents: nil),
+              let fh = try? FileHandle(forWritingTo: tmpURL) else {
+            throw NSError(domain: "LeafClearPDF", code: 21, userInfo: [NSLocalizedDescriptionKey: "无法创建临时 PDF 文件"])
         }
 
-        let xrefOffset = out.count
-        out.append(Data("xref\n0 \(writer.objects.count + 1)\n".utf8))
-        out.append(Data("0000000000 65535 f \n".utf8))
-        for i in 1...writer.objects.count {
-            out.append(Data(String(format: "%010d 00000 n \n", offsets[i]).utf8))
+        var writtenBytes = 0
+        func writeData(_ d: Data) throws {
+            try fh.write(contentsOf: d)
+            writtenBytes += d.count
         }
 
-        let trailer = """
-        trailer
-        << /Size \(writer.objects.count + 1) /Root \(catalogId) 0 R /Info \(infoId) 0 R >>
-        startxref
-        \(xrefOffset)
-        %%EOF
-        """
-        out.append(Data(trailer.utf8))
+        do {
+            try writeData(Data("%PDF-1.4\n%\u{00E2}\u{00E3}\u{00CF}\u{00D3}\n".utf8))
 
-        try out.write(to: url, options: .atomic)
+            let objCount = writer.objects.count
+            var offsets: [Int] = [0]
+            offsets.reserveCapacity(objCount + 1)
+
+            for i in 0..<objCount {
+                offsets.append(writtenBytes)
+                let objData = writer.objects[i]
+                writer.objects[i] = Data()
+                try writeData(Data("\(i + 1) 0 obj\n".utf8))
+                try writeData(objData)
+                try writeData(Data("\nendobj\n".utf8))
+            }
+
+            let xrefOffset = writtenBytes
+            var tail = String()
+            tail.reserveCapacity(objCount * 22 + 128)
+            tail += "xref\n0 \(objCount + 1)\n0000000000 65535 f \n"
+            for i in 1...objCount {
+                tail += String(format: "%010d 00000 n \n", offsets[i])
+            }
+            tail += """
+            trailer
+            << /Size \(objCount + 1) /Root \(catalogId) 0 R /Info \(infoId) 0 R >>
+            startxref
+            \(xrefOffset)
+            %%EOF
+            """
+            try writeData(Data(tail.utf8))
+            try fh.close()
+        } catch {
+            try? fh.close()
+            throw error
+        }
+
+        if fm.fileExists(atPath: url.path) {
+            _ = try fm.replaceItemAt(url, withItemAt: tmpURL)
+        } else {
+            try fm.moveItem(at: tmpURL, to: url)
+        }
         if let cdate = preserveCreationDate {
-            try? FileManager.default.setAttributes([.creationDate: cdate], ofItemAtPath: url.path)
+            try? fm.setAttributes([.creationDate: cdate], ofItemAtPath: url.path)
         }
     }
 
@@ -397,10 +425,20 @@ final class NativePDFWriter {
         return type0Id
     }
 
+    private static let hexDigits: [Character] = Array("0123456789ABCDEF")
+
+    private static func appendHexUInt16(_ value: UInt16, to s: inout String) {
+        s.append(hexDigits[Int((value >> 12) & 0xF)])
+        s.append(hexDigits[Int((value >> 8) & 0xF)])
+        s.append(hexDigits[Int((value >> 4) & 0xF)])
+        s.append(hexDigits[Int(value & 0xF)])
+    }
+
     private static func utf16BEHex(_ text: String) -> String {
         var hex = "FEFF"
+        hex.reserveCapacity(4 + text.utf16.count * 4)
         for u in text.utf16 {
-            hex += String(format: "%04X", u)
+            appendHexUInt16(u, to: &hex)
         }
         return hex
     }

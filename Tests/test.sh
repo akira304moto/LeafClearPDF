@@ -38,7 +38,7 @@ swiftc -O \
   -framework Vision \
   -o "$OUT_DIR/leafclear-tests"
 
-echo "==> Running native engine test suite (23 tests)..."
+echo "==> Running native engine test suite (27 tests)..."
 "$OUT_DIR/leafclear-tests"
 
 if [[ "${1:-}" == "--gui" ]]; then

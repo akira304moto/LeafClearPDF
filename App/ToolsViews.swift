@@ -46,7 +46,7 @@ final class StructureOptimizeNSView: LeafFlippedView {
     private let logTextView = NSTextView()
     private let logScroll = NSScrollView()
     private let logEmptyView = LeafEmptyStateView(style: .regular, symbolName: "bolt.fill", title: L10n.t("准备就绪", "Ready"))
-    private var lastLogCount = -1
+    private var lastLogSig = ""
 
     init(vm: AppViewModel) {
         self.vm = vm
@@ -446,12 +446,13 @@ final class StructureOptimizeNSView: LeafFlippedView {
         if vm.optLogs.isEmpty {
             logScroll.isHidden = true
             logEmptyView.isHidden = false
-            lastLogCount = 0
+            lastLogSig = ""
         } else {
             logScroll.isHidden = false
             logEmptyView.isHidden = true
-            if lastLogCount != vm.optLogs.count {
-                lastLogCount = vm.optLogs.count
+            let sig = "\(vm.docInfo?.docId ?? "")|\(vm.optLogs.count)|\(vm.optLogs.first?.id.uuidString ?? "")|\(vm.optLogs.last?.id.uuidString ?? "")"
+            if lastLogSig != sig {
+                lastLogSig = sig
                 let attr = NSMutableAttributedString()
                 for entry in vm.optLogs {
                     let col: NSColor
@@ -485,6 +486,7 @@ final class ImageExtractNSView: LeafFlippedView {
     private let vm: AppViewModel
     private var cancellables = Set<AnyCancellable>()
     private var syncPending = false
+    private var lastDocId: String? = nil
     private var activeFilter: FormatFilter = .all
 
     // Virtualized viewport state — only visible tiles (±1 buffer row) are created & loaded on demand
@@ -536,7 +538,7 @@ final class ImageExtractNSView: LeafFlippedView {
             max: 500,
             step: 10,
             value: Double(vm.extMinSize),
-            defaultValue: 64,
+            defaultValue: 0,
             labelWidth: L10n.isChinese ? 62 : 70,
             valueWidth: 46,
             fontSize: LeafMetrics.fontCaption,
@@ -928,7 +930,13 @@ final class ImageExtractNSView: LeafFlippedView {
             return
         }
 
-        let resSig = "\(vm.docInfo?.docId ?? "")|\(res.items.count)|\(res.items.first?.path ?? "")|\(res.items.last?.path ?? "")"
+        let curDocId = vm.docInfo?.docId
+        if curDocId != lastDocId {
+            lastDocId = curDocId
+            activeFilter = .all
+        }
+
+        let resSig = "\(curDocId ?? "")|\(res.items.count)|\(res.items.first?.path ?? "")|\(res.items.last?.path ?? "")"
         if resSig != cachedResultSig {
             cachedResultSig = resSig
             unmountAllTiles()

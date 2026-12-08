@@ -409,7 +409,7 @@ final class ModelManagerWindowController: NSWindowController, NSOpenSavePanelDel
             removeBtn.isHidden = false
 
         case .failed(let message):
-            statusBadge.stringValue = L10n.t("下载失败", "Failed")
+            statusBadge.stringValue = L10n.t("操作失败", "Failed")
             statusBadge.textColor = LeafTheme.danger
             statusPill.fillColor = LeafTheme.danger.withAlphaComponent(0.12)
 

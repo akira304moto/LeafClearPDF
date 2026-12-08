@@ -54,6 +54,10 @@ struct LeafClearTestMain {
     static func main() throws {
         try? FileManager.default.removeItem(at: tmpOut)
         try? FileManager.default.createDirectory(at: tmpOut, withIntermediateDirectories: true)
+        defer {
+            ModelManager.modelsDirectoryOverride = nil
+            VisionIntelligence.reloadLayoutModel()
+        }
 
         print("=== LeafClear PDF Native Engine Test Suite ===")
         print("CPU cores: \(ProcessInfo.processInfo.activeProcessorCount)")
@@ -711,6 +715,16 @@ struct LeafClearTestMain {
 
             // 16b: Full 11-page ANE PP-DocLayoutV4 CoreML image region detection on 图像区域检测测试.pdf
             if !isDataless(regionPDF.path) {
+                if !VisionIntelligence.isDocLayoutModelAvailable {
+                    let repoZip = URL(fileURLWithPath: "/Users/andyw/Documents/Vibe/LeafClear PDF/Models/PPDocLayoutV4-mlmodelc.zip")
+                    if FileManager.default.fileExists(atPath: repoZip.path) {
+                        let testModelsDir = tmpOut.appendingPathComponent("test_models", isDirectory: true)
+                        try FileManager.default.createDirectory(at: testModelsDir, withIntermediateDirectories: true)
+                        try ModelManager.extractZipArchive(repoZip, to: testModelsDir)
+                        ModelManager.modelsDirectoryOverride = testModelsDir
+                        VisionIntelligence.reloadLayoutModel()
+                    }
+                }
                 assertTrue(VisionIntelligence.isDocLayoutModelAvailable, "16b: PPDocLayoutV4.mlmodelc not found")
                 let docInfo = try DocumentStore.shared.open(url: regionPDF)
                 let tAne0 = DispatchTime.now().uptimeNanoseconds
@@ -1026,6 +1040,138 @@ struct LeafClearTestMain {
             print("  Verified transitive reading-order sort and 11/11 ANE batch pre-scan accuracy.")
         }
 
-        print("\nALL 23 LEAFCLEAR PDF NATIVE ENGINE TESTS PASSED.")
+        // 24. ModelManager ZIP-slip rejection & empty .mlmodelc directory guard
+        do {
+            print("\n[Test 24] ModelManager ZIP-slip path traversal rejection & directory validation")
+            let emptyModel = tmpOut.appendingPathComponent("fake_empty.mlmodelc", isDirectory: true)
+            try FileManager.default.createDirectory(at: emptyModel, withIntermediateDirectories: true)
+            assertTrue(!ModelManager.isValidModelDirectory(emptyModel), "24: Empty .mlmodelc must be rejected")
+
+            func makeZip(entryName: String, payload: Data) -> Data {
+                let nameBytes = Array(entryName.utf8)
+                var zip = Data()
+                func u16(_ v: UInt16) { zip.append(UInt8(v & 0xFF)); zip.append(UInt8((v >> 8) & 0xFF)) }
+                func u32(_ v: UInt32) {
+                    zip.append(UInt8(v & 0xFF)); zip.append(UInt8((v >> 8) & 0xFF))
+                    zip.append(UInt8((v >> 16) & 0xFF)); zip.append(UInt8((v >> 24) & 0xFF))
+                }
+                // Local header
+                u32(0x04034b50); u16(20); u16(0); u16(0); u16(0); u16(0)
+                u32(0); u32(UInt32(payload.count)); u32(UInt32(payload.count))
+                u16(UInt16(nameBytes.count)); u16(0)
+                zip.append(contentsOf: nameBytes)
+                zip.append(payload)
+                let cdOff = zip.count
+                // Central dir header
+                u32(0x02014b50); u16(20); u16(20); u16(0); u16(0); u16(0); u16(0)
+                u32(0); u32(UInt32(payload.count)); u32(UInt32(payload.count))
+                u16(UInt16(nameBytes.count)); u16(0); u16(0); u16(0); u16(0); u32(0); u32(0)
+                zip.append(contentsOf: nameBytes)
+                let cdSize = zip.count - cdOff
+                // EOCD
+                u32(0x06054b50); u16(0); u16(0); u16(1); u16(1)
+                u32(UInt32(cdSize)); u32(UInt32(cdOff)); u16(0)
+                return zip
+            }
+
+            let evilZip = tmpOut.appendingPathComponent("evil_zipslip.zip")
+            try makeZip(entryName: "../evil_escape.txt", payload: Data("pwn".utf8)).write(to: evilZip)
+            let slipDest = tmpOut.appendingPathComponent("zipslip_dest", isDirectory: true)
+            try FileManager.default.createDirectory(at: slipDest, withIntermediateDirectories: true)
+            var threwSlip = false
+            do {
+                try ModelManager.extractZipArchive(evilZip, to: slipDest)
+            } catch {
+                threwSlip = true
+            }
+            assertTrue(threwSlip, "24: ZIP-slip path traversal archive must be rejected")
+            assertTrue(!FileManager.default.fileExists(atPath: tmpOut.appendingPathComponent("evil_escape.txt").path),
+                       "24: ZIP-slip escaped destination directory")
+            print("  Verified ZIP-slip rejection and invalid model directory validation.")
+        }
+
+        // 25. snapBoxToPixelEdges trailing whiteRun rollback & OCR rotation handling
+        do {
+            print("\n[Test 25] snapBoxToPixelEdges trailing whiteRun rollback & rotated OCR")
+            let w = 200, h = 200
+            // Start at y0=3 so expanding upward sees rows 0,1,2 all white (whiteRun=3 reaches top boundary)
+            var rgba3 = [UInt8](repeating: 255, count: w * h * 4)
+            for y in 3..<100 {
+                for x in 40..<120 {
+                    let i = (y * w + x) * 4
+                    rgba3[i] = 200; rgba3[i + 1] = 200; rgba3[i + 2] = 200
+                }
+            }
+            let input3 = NormalizedRect(x: 0.20, y: 0.015, w: 0.40, h: 0.485)
+            let snapped3 = VisionIntelligence.snapBoxToPixelEdges(input3, rgba: rgba3, width: w, height: h, paperPeak: 255, shadedExpand: true)
+            let outY3 = Int((snapped3.y * Double(h)).rounded())
+            assertTrue(outY3 >= 2, "25: snapBoxToPixelEdges left trailing whiteRun padding (outY3=\(outY3))")
+
+            let rotPDF = URL(fileURLWithPath: "\(testDir)/旋转测试.pdf")
+            if !isDataless(rotPDF.path) {
+                var rotOpts = ScanExportOptions()
+                rotOpts.pageRange = "1"
+                rotOpts.manualAngle = 2.5
+                let rotTxtOut = tmpOut.appendingPathComponent("test25_rot_ocr.txt")
+                let ocrSummary = try ScanPipeline.exportOCRText(sourceURL: rotPDF, outputURL: rotTxtOut, pageRange: "1", defaultOptions: rotOpts)
+                assertTrue(ocrSummary.pageCount == 1 && FileManager.default.fileExists(atPath: rotTxtOut.path), "25: exportOCRText rotation failed")
+            }
+            print("  Verified snapBoxToPixelEdges trailing whiteRun rollback (y=\(outY3)) & rotated OCR export.")
+        }
+
+        // 26. RegionDetector determinism across repeated invocations
+        if !isDataless(regionPDF.path) {
+            print("\n[Test 26] RegionDetector deterministic repeatability (11 pages)")
+            let cgDoc = CGPDFDocument(regionPDF as CFURL)!
+            func collectAll() -> [[NormalizedRect]] {
+                (1...cgDoc.numberOfPages).map { p in
+                    guard let cgPage = cgDoc.page(at: p) else { return [] }
+                    let box = cgPage.getBoxRect(.mediaBox)
+                    let scale = min(1400.0 / max(1.0, max(box.width, box.height)), 1.6)
+                    let rw = max(1, Int((box.width * scale).rounded()))
+                    let rh = max(1, Int((box.height * scale).rounded()))
+                    var rgba = [UInt32](repeating: 0xFFFFFFFF, count: rw * rh)
+                    let cs = CGColorSpaceCreateDeviceRGB()
+                    let bi = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                    _ = rgba.withUnsafeMutableBytes { buf in
+                        guard let ctx = CGContext(data: buf.baseAddress, width: rw, height: rh, bitsPerComponent: 8, bytesPerRow: rw * 4, space: cs, bitmapInfo: bi) else { return false }
+                        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+                        ctx.fill(CGRect(x: 0, y: 0, width: rw, height: rh))
+                        ctx.scaleBy(x: scale, y: scale)
+                        ctx.translateBy(x: -box.origin.x, y: -box.origin.y)
+                        ctx.drawPDFPage(cgPage)
+                        return true
+                    }
+                    return RegionDetector.detectNormalized(rgba: rgba, width: rw, height: rh)
+                }
+            }
+            let r1 = collectAll()
+            let r2 = collectAll()
+            assertTrue(r1 == r2, "26: RegionDetector produced non-deterministic output across runs")
+            print("  Verified 100% deterministic RegionDetector output across 11 pages (\(r1.flatMap { $0 }.count) regions).")
+        }
+
+        // 27. Streaming ImageExtractor ordering & NativePDFWriter atomic overwrite
+        do {
+            print("\n[Test 27] Streaming ImageExtractor ordering & NativePDFWriter atomic overwrite")
+            let iaPDF = URL(fileURLWithPath: "\(testDir)/IA large.pdf")
+            if !isDataless(iaPDF.path) {
+                let d1 = tmpOut.appendingPathComponent("ext27_a", isDirectory: true)
+                let resA = try ImageExtractor.extract(from: iaPDF, to: d1, minSize: 0)
+                assertTrue(resA.totalExtracted == 21 && resA.monoCount == 7 && resA.jp2Count == 14,
+                           "27: Streaming ImageExtractor counts mismatch: \(resA.totalExtracted)")
+                assertTrue(resA.items.first?.name.hasPrefix("p0001_img01") == true && resA.items.last?.name.hasPrefix("p0007_") == true,
+                           "27: Streaming ImageExtractor deterministic ordering failed")
+            }
+            let writerOut = tmpOut.appendingPathComponent("test27_atomic.pdf")
+            try Data("old dummy bytes".utf8).write(to: writerOut)
+            let p1 = PDFOutputPage(pageWidthPt: 300, pageHeightPt: 400, image: .ccittG4(data: ScanPipeline.encodeCCITTG4(binarized: [UInt8](repeating: 255, count: 64 * 64), width: 64, height: 64), width: 64, height: 64))
+            try NativePDFWriter.write(pages: [p1], bookmarks: [BookmarkItem(id: "b", title: "测试书签", page: 1, level: 0)], to: writerOut)
+            let reload = PDFDocument(url: writerOut)
+            assertTrue(reload?.pageCount == 1 && reload?.outlineRoot?.numberOfChildren == 1, "27: Atomic NativePDFWriter overwrite failed")
+            print("  Verified streaming ImageExtractor (21 items) and atomic NativePDFWriter overwrite.")
+        }
+
+        print("\nALL 27 LEAFCLEAR PDF NATIVE ENGINE TESTS PASSED.")
     }
 }

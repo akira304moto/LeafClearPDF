@@ -88,6 +88,8 @@ final class StudioInspectorNSView: LeafFlippedView {
     private let stopExportBtn = LeafTactileButton(title: L10n.t("停止并保存", "Stop & Save"), tone: .danger, horizontalPadding: 10)
     private let resultBannerContainer = LeafFlippedView()
     private var lastResultPath: String?
+    private var lastSyncedRangePresetSig = ""
+    private var lastSyncedApplyActionsSig = ""
 
     init(vm: AppViewModel) {
         self.vm = vm
@@ -321,7 +323,9 @@ final class StudioInspectorNSView: LeafFlippedView {
             self?.jpegQualityRow.valueLabel.stringValue = "\(Int(v.rounded()))%"
         }
         jpegQualityRow.slider.onCommit = { [weak self] in
-            self?.vm.updateExportSetting { _ in }
+            guard let self else { return }
+            let q = self.jpegQualityRow.slider.doubleValueState / 100.0
+            self.vm.updateExportSetting { $0.jpegQuality = q }
         }
         exportRangeField.onTextChanged = { [weak self] txt in
             self?.vm.updateExportSetting { $0.pageRange = txt }
@@ -737,52 +741,60 @@ final class StudioInspectorNSView: LeafFlippedView {
             applyRangeField.text = vm.applyRangeText
         }
 
-        rangePresetsCapsule.items = [
-            LeafCapsuleSegmentItem(
-                title: L10n.t("全部", "All"),
-                isActive: vm.activeRangePreset == "all",
-                isEnabled: hasDoc,
-                opticalShiftX: 2.0,
-                toolTip: L10n.t("填入全部页码（再次点击清空）", "Fill all pages (click again to clear)")
-            ) { [weak self] in
-                guard let self else { return }
-                self.vm.selectApplyRangePreset(self.vm.activeRangePreset == "all" ? nil : "all")
-            },
-            LeafCapsuleSegmentItem(
-                title: L10n.t("黑白", "Mono"),
-                isActive: vm.activeRangePreset == "mono",
-                isEnabled: hasDoc,
-                opticalShiftX: -2.0,
-                toolTip: L10n.t("填入所有黑白页码（再次点击清空）", "Fill all mono pages (click again to clear)")
-            ) { [weak self] in
-                guard let self else { return }
-                self.vm.selectApplyRangePreset(self.vm.activeRangePreset == "mono" ? nil : "mono")
-            }
-        ]
+        let rangePresetSig = "\(hasDoc)|\(vm.activeRangePreset ?? "")|\(L10n.isChinese)"
+        if rangePresetSig != lastSyncedRangePresetSig {
+            lastSyncedRangePresetSig = rangePresetSig
+            rangePresetsCapsule.items = [
+                LeafCapsuleSegmentItem(
+                    title: L10n.t("全部", "All"),
+                    isActive: vm.activeRangePreset == "all",
+                    isEnabled: hasDoc,
+                    opticalShiftX: 2.0,
+                    toolTip: L10n.t("填入全部页码（再次点击清空）", "Fill all pages (click again to clear)")
+                ) { [weak self] in
+                    guard let self else { return }
+                    self.vm.selectApplyRangePreset(self.vm.activeRangePreset == "all" ? nil : "all")
+                },
+                LeafCapsuleSegmentItem(
+                    title: L10n.t("黑白", "Mono"),
+                    isActive: vm.activeRangePreset == "mono",
+                    isEnabled: hasDoc,
+                    opticalShiftX: -2.0,
+                    toolTip: L10n.t("填入所有黑白页码（再次点击清空）", "Fill all mono pages (click again to clear)")
+                ) { [weak self] in
+                    guard let self else { return }
+                    self.vm.selectApplyRangePreset(self.vm.activeRangePreset == "mono" ? nil : "mono")
+                }
+            ]
+        }
 
         let canApply = hasDoc && applyTarget.isValid
-        applyActionsCapsule.items = [
-            LeafCapsuleSegmentItem(
-                title: L10n.t("页面", "Page"),
-                isActive: false,
-                isEnabled: canApply,
-                opticalShiftX: 1.5,
-                toolTip: L10n.t("将当前页的页面调节（色阶/旋转/去黑边/图文混排/裁切）应用到目标页面", "Apply Page Adjust settings to target pages")
-            ) { [weak self] in self?.vm.batchApply(scope: .pageAdjust) },
-            LeafCapsuleSegmentItem(
-                title: L10n.t("参数", "Params"),
-                isActive: false,
-                isEnabled: canApply,
-                toolTip: L10n.t("将当前页的参数调节（放大/细节增强/锐化/降噪/阈值等）应用到目标页面", "Apply Parameter settings to target pages")
-            ) { [weak self] in self?.vm.batchApply(scope: .toneParams) },
-            LeafCapsuleSegmentItem(
-                title: L10n.t("全部", "All"),
-                isActive: false,
-                isEnabled: canApply,
-                opticalShiftX: -1.5,
-                toolTip: L10n.t("将当前页的全部设置应用到目标页面", "Apply all current page settings to target pages")
-            ) { [weak self] in self?.vm.batchApply(scope: .all) }
-        ]
+        let applyActionsSig = "\(canApply)|\(L10n.isChinese)"
+        if applyActionsSig != lastSyncedApplyActionsSig {
+            lastSyncedApplyActionsSig = applyActionsSig
+            applyActionsCapsule.items = [
+                LeafCapsuleSegmentItem(
+                    title: L10n.t("页面", "Page"),
+                    isActive: false,
+                    isEnabled: canApply,
+                    opticalShiftX: 1.5,
+                    toolTip: L10n.t("将当前页的页面调节（色阶/旋转/去黑边/图文混排/裁切）应用到目标页面", "Apply Page Adjust settings to target pages")
+                ) { [weak self] in self?.vm.batchApply(scope: .pageAdjust) },
+                LeafCapsuleSegmentItem(
+                    title: L10n.t("参数", "Params"),
+                    isActive: false,
+                    isEnabled: canApply,
+                    toolTip: L10n.t("将当前页的参数调节（放大/细节增强/锐化/降噪/阈值等）应用到目标页面", "Apply Parameter settings to target pages")
+                ) { [weak self] in self?.vm.batchApply(scope: .toneParams) },
+                LeafCapsuleSegmentItem(
+                    title: L10n.t("全部", "All"),
+                    isActive: false,
+                    isEnabled: canApply,
+                    opticalShiftX: -1.5,
+                    toolTip: L10n.t("将当前页的全部设置应用到目标页面", "Apply all current page settings to target pages")
+                ) { [weak self] in self?.vm.batchApply(scope: .all) }
+            ]
+        }
 
         // #4 导出设置
         let expTrimmed = opts.pageRange.trimmingCharacters(in: .whitespacesAndNewlines)

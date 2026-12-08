@@ -473,7 +473,7 @@ extension AppViewModel {
             let trimmedRange = activeOptions.pageRange.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedRange.isEmpty {
                 guard let parsed = ScanPipeline.parsePageRangeStrict(trimmedRange, totalPages: entry.pageCount) else {
-                    showToast("导出页码无效：「\(trimmedRange)」（支持如 1-10,12 / odd / even / all）", kind: .error)
+                    showToast(L10n.t("导出页码无效：「\(trimmedRange)」（支持如 1-10,12 / odd / even / all）", "Invalid page range: \"\(trimmedRange)\" (e.g. 1-10,12 / odd / even / all)"), kind: .error)
                     return
                 }
                 resolvedRange = trimmedRange
@@ -582,7 +582,7 @@ extension AppViewModel {
         guard let docId = docInfo?.docId, let entry = DocumentStore.shared.entry(for: docId) else { return }
         let trimmedRange = activeOptions.pageRange.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedRange.isEmpty && ScanPipeline.parsePageRangeStrict(trimmedRange, totalPages: entry.pageCount) == nil {
-            showToast("导出页码无效：「\(trimmedRange)」（支持如 1-10,12 / odd / even / all）", kind: .error)
+            showToast(L10n.t("导出页码无效：「\(trimmedRange)」（支持如 1-10,12 / odd / even / all）", "Invalid page range: \"\(trimmedRange)\" (e.g. 1-10,12 / odd / even / all)"), kind: .error)
             return
         }
         let panel = NSSavePanel()
@@ -684,15 +684,18 @@ extension AppViewModel {
         optProgress = 0
         optProgressMsg = L10n.t("准备中…", "Preparing…")
         optResult = nil
-        let codecName: String = (optCodec == "jbig2_lossy") ? "JBIG2 有损符号字典" : (optCodec == "ccitt_g4" ? "CCITT G4" : "JBIG2 无损")
-        let resDesc = optDpi <= 0 ? "原分辨率" : "\(Int(optDpi)) DPI"
+        let codecName: String = (optCodec == "jbig2_lossy")
+            ? L10n.t("JBIG2 有损符号字典", "JBIG2 Lossy")
+            : (optCodec == "ccitt_g4" ? "CCITT G4" : L10n.t("JBIG2 无损", "JBIG2 Lossless"))
+        let resDesc = optDpi <= 0 ? L10n.t("原分辨率", "Native DPI") : "\(Int(optDpi)) DPI"
         let modeDesc = optPassThrough
-            ? "原生图片流无损直通（不重采样像素，1-bit 流按 \(codecName) 重封）"
+            ? L10n.t("原生图片流无损直通（不重采样像素，1-bit 流按 \(codecName) 重封）", "Lossless stream pass-through (no resampling; 1-bit encoded as \(codecName))")
             : "\(codecName) · \(resDesc)"
+        let widthDesc = optUniformWidth ? L10n.t("统一页宽", "Uniform width") : L10n.t("保留原页宽", "Original width")
         optLogs = [
-            OptLogEntry(time: Self.timeStamp(), message: "开始结构优化：\(entry.url.lastPathComponent)（\(entry.pageCount) 页，\(formatByteCount(entry.fileSize))）", level: .dim),
-            OptLogEntry(time: Self.timeStamp(), message: "优化模式：\(modeDesc)", level: .dim),
-            OptLogEntry(time: Self.timeStamp(), message: "输出规范：/PageLayout /OneColumn · /OpenAction /FitH · \(optUniformWidth ? "统一页宽" : "保留原页宽")", level: .dim)
+            OptLogEntry(time: Self.timeStamp(), message: L10n.t("开始结构优化：\(entry.url.lastPathComponent)（\(entry.pageCount) 页，\(formatByteCount(entry.fileSize))）", "Starting optimization: \(entry.url.lastPathComponent) (\(entry.pageCount) pages, \(formatByteCount(entry.fileSize)))"), level: .dim),
+            OptLogEntry(time: Self.timeStamp(), message: L10n.t("优化模式：\(modeDesc)", "Mode: \(modeDesc)"), level: .dim),
+            OptLogEntry(time: Self.timeStamp(), message: L10n.t("输出规范：/PageLayout /OneColumn · /OpenAction /FitH · \(widthDesc)", "Viewer hints: /PageLayout /OneColumn · /OpenAction /FitH · \(widthDesc)"), level: .dim)
         ]
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -729,10 +732,15 @@ extension AppViewModel {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.optRunning = false
-                    let prefix = summary.wasPartial ? "已停止并暂存前 \(summary.pageCount) 页" : "优化完成（点击「保存 PDF…」导出）"
+                    let prefix = summary.wasPartial
+                        ? L10n.t("已停止并暂存前 \(summary.pageCount) 页", "Stopped — staged first \(summary.pageCount) pages")
+                        : L10n.t("优化完成（点击「保存 PDF…」导出）", "Optimization complete (click Save PDF…)")
                     let finishLog = OptLogEntry(
                         time: Self.timeStamp(),
-                        message: "\(prefix)：\(formatByteCount(summary.inputBytes)) → \(formatByteCount(summary.outputBytes))（节省 \(String(format: "%.1f%%", summary.savedPercent))，耗时 \(String(format: "%.2f", summary.elapsedMs / 1000.0))s）",
+                        message: L10n.t(
+                            "\(prefix)：\(formatByteCount(summary.inputBytes)) → \(formatByteCount(summary.outputBytes))（节省 \(String(format: "%.1f%%", summary.savedPercent))，耗时 \(String(format: "%.2f", summary.elapsedMs / 1000.0))s）",
+                            "\(prefix): \(formatByteCount(summary.inputBytes)) → \(formatByteCount(summary.outputBytes)) (saved \(String(format: "%.1f%%", summary.savedPercent)), \(String(format: "%.2f", summary.elapsedMs / 1000.0))s)"
+                        ),
                         level: summary.wasPartial ? .warn : .ok
                     )
                     if self.docInfo?.docId == ownerDocId {
@@ -748,7 +756,7 @@ extension AppViewModel {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.optRunning = false
-                    let errLog = OptLogEntry(time: Self.timeStamp(), message: "优化中止：\(error.localizedDescription)", level: .err)
+                    let errLog = OptLogEntry(time: Self.timeStamp(), message: L10n.t("优化中止：\(error.localizedDescription)", "Optimization aborted: \(error.localizedDescription)"), level: .err)
                     if self.docInfo?.docId == ownerDocId {
                         self.optLogs.append(errLog)
                     } else if let idx = self.sessions.firstIndex(where: { $0.id == ownerDocId }) {
@@ -771,20 +779,19 @@ extension AppViewModel {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         let base = docInfo.map { Self.safeExportBaseName(from: URL(fileURLWithPath: $0.path)) } ?? "optimized"
-        panel.nameFieldStringValue = res.wasPartial ? "\(base)_结构优化_partial.pdf" : "\(base)_结构优化.pdf"
+        panel.nameFieldStringValue = res.wasPartial
+            ? L10n.t("\(base)_结构优化_partial.pdf", "\(base)_optimized_partial.pdf")
+            : L10n.t("\(base)_结构优化.pdf", "\(base)_optimized.pdf")
         panel.title = L10n.t("保存结构优化后的 PDF", "Save Optimized PDF")
         panel.prompt = L10n.t("保存", "Save")
 
         presentSavePanel(panel) { [weak self] dest in
             do {
-                if FileManager.default.fileExists(atPath: dest.path) {
-                    try FileManager.default.removeItem(at: dest)
-                }
-                try FileManager.default.copyItem(at: srcURL, to: dest)
+                try Self.safeAtomicCopyFile(from: srcURL, to: dest)
                 self?.showToast(L10n.t("已保存至 \(dest.lastPathComponent)", "Saved to \(dest.lastPathComponent)"))
                 NSWorkspace.shared.activateFileViewerSelecting([dest])
             } catch {
-                self?.showToast("保存失败：\(error.localizedDescription)", kind: .error)
+                self?.showToast(L10n.t("保存失败：\(error.localizedDescription)", "Save failed: \(error.localizedDescription)"), kind: .error)
             }
         }
     }
@@ -792,7 +799,7 @@ extension AppViewModel {
     func cancelStructureOptimize() {
         optCancelToken?.cancel()
         optProgressMsg = L10n.t("正在停止并保存已完成页…", "Stopping and saving completed pages…")
-        optLogs.append(OptLogEntry(time: Self.timeStamp(), message: "已请求停止，正在收尾…", level: .warn))
+        optLogs.append(OptLogEntry(time: Self.timeStamp(), message: L10n.t("已请求停止，正在收尾…", "Stop requested, finishing…"), level: .warn))
     }
 
     // MARK: - Image Extract (图片提取 + 多选打包 ZIP)
@@ -870,7 +877,7 @@ extension AppViewModel {
         let base = docInfo.map { Self.safeExportBaseName(from: URL(fileURLWithPath: $0.path)) } ?? "extracted"
 
         presentOpenPanel(panel) { [weak self] dir in
-            let outDir = dir.appendingPathComponent("\(base)_原图", isDirectory: true)
+            let outDir = dir.appendingPathComponent(L10n.t("\(base)_原图", "\(base)_images"), isDirectory: true)
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 do {
                     try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
@@ -878,10 +885,7 @@ extension AppViewModel {
                     for p in paths {
                         let srcURL = URL(fileURLWithPath: p)
                         let dstURL = outDir.appendingPathComponent(srcURL.lastPathComponent)
-                        if FileManager.default.fileExists(atPath: dstURL.path) {
-                            try FileManager.default.removeItem(at: dstURL)
-                        }
-                        try FileManager.default.copyItem(at: srcURL, to: dstURL)
+                        try Self.safeAtomicCopyFile(from: srcURL, to: dstURL)
                         copied += 1
                     }
                     DispatchQueue.main.async { [weak self] in
@@ -890,7 +894,7 @@ extension AppViewModel {
                     }
                 } catch {
                     DispatchQueue.main.async { [weak self] in
-                        self?.showToast("导出失败：\(error.localizedDescription)", kind: .error)
+                        self?.showToast(L10n.t("导出失败：\(error.localizedDescription)", "Export failed: \(error.localizedDescription)"), kind: .error)
                     }
                 }
             }
@@ -923,19 +927,22 @@ extension AppViewModel {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.zip]
         let base = docInfo.map { Self.safeExportBaseName(from: URL(fileURLWithPath: $0.path)) } ?? "extracted"
-        panel.nameFieldStringValue = "\(base)_原图(\(paths.count)张).zip"
+        panel.nameFieldStringValue = L10n.t("\(base)_原图(\(paths.count)张).zip", "\(base)_images(\(paths.count)).zip")
         panel.title = L10n.t("将所选原图打包为 ZIP", "Export Selected Images as ZIP")
         panel.prompt = L10n.t("导出 ZIP", "Export ZIP")
 
         presentSavePanel(panel) { [weak self] dest in
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 do {
-                    if FileManager.default.fileExists(atPath: dest.path) {
-                        try FileManager.default.removeItem(at: dest)
-                    }
+                    let fm = FileManager.default
+                    let parentDir = dest.deletingLastPathComponent()
+                    try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                    let tmpZip = parentDir.appendingPathComponent(".leafclear_tmp_\(UUID().uuidString).zip")
+                    defer { try? fm.removeItem(at: tmpZip) }
+
                     let proc = Process()
                     proc.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-                    proc.arguments = ["-j", "-q", "-@", dest.path]
+                    proc.arguments = ["-j", "-q", "-@", tmpZip.path]
                     let stdinPipe = Pipe()
                     proc.standardInput = stdinPipe
                     try proc.run()
@@ -944,7 +951,12 @@ extension AppViewModel {
                     try stdinPipe.fileHandleForWriting.close()
                     proc.waitUntilExit()
                     guard proc.terminationStatus == 0 else {
-                        throw NSError(domain: "LeafClearPDF", code: 88, userInfo: [NSLocalizedDescriptionKey: "ZIP 打包失败 (code \(proc.terminationStatus))"])
+                        throw NSError(domain: "LeafClearPDF", code: 88, userInfo: [NSLocalizedDescriptionKey: L10n.t("ZIP 打包失败 (code \(proc.terminationStatus))", "ZIP failed (code \(proc.terminationStatus))")])
+                    }
+                    if fm.fileExists(atPath: dest.path) {
+                        _ = try fm.replaceItemAt(dest, withItemAt: tmpZip)
+                    } else {
+                        try fm.moveItem(at: tmpZip, to: dest)
                     }
                     DispatchQueue.main.async { [weak self] in
                         self?.showToast(L10n.t("已打包 \(paths.count) 张图片至 \(dest.lastPathComponent)", "Zipped \(paths.count) images to \(dest.lastPathComponent)"))
@@ -965,9 +977,10 @@ extension AppViewModel {
     }
 
     func requestExtractedThumbnail(for path: String) {
+        guard let ownerDocId = docInfo?.docId else { return }
         if extThumbCache[path] != nil || extThumbInFlight.contains(path) { return }
         extThumbInFlight.insert(path)
-        thumbQueue.async { [weak self] in
+        thumbOperationQueue.addOperation { [weak self] in
             let img: NSImage? = autoreleasepool {
                 let url = URL(fileURLWithPath: path)
                 if let src = CGImageSourceCreateWithURL(url as CFURL, nil) {
@@ -984,8 +997,9 @@ extension AppViewModel {
                 return NSImage(contentsOfFile: path)
             }
             DispatchQueue.main.async { [weak self] in
-                self?.extThumbInFlight.remove(path)
-                if let img { self?.extThumbCache[path] = img }
+                guard let self, self.docInfo?.docId == ownerDocId else { return }
+                self.extThumbInFlight.remove(path)
+                if let img { self.extThumbCache[path] = img }
             }
         }
     }
@@ -996,14 +1010,28 @@ extension AppViewModel {
         panel.title = L10n.t("另存原图", "Save Image As")
         presentSavePanel(panel) { [weak self] dest in
             do {
-                if FileManager.default.fileExists(atPath: dest.path) {
-                    try FileManager.default.removeItem(at: dest)
-                }
-                try FileManager.default.copyItem(at: URL(fileURLWithPath: item.path), to: dest)
+                try Self.safeAtomicCopyFile(from: URL(fileURLWithPath: item.path), to: dest)
                 self?.showToast(L10n.t("已保存 \(dest.lastPathComponent)", "Saved \(dest.lastPathComponent)"))
             } catch {
-                self?.showToast("保存失败：\(error.localizedDescription)", kind: .error)
+                self?.showToast(L10n.t("保存失败：\(error.localizedDescription)", "Save failed: \(error.localizedDescription)"), kind: .error)
             }
+        }
+    }
+
+    nonisolated private static func safeAtomicCopyFile(from srcURL: URL, to destURL: URL) throws {
+        let fm = FileManager.default
+        let srcStd = srcURL.standardizedFileURL
+        let dstStd = destURL.standardizedFileURL
+        if srcStd == dstStd { return }
+        let parent = dstStd.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let tmpURL = parent.appendingPathComponent(".leafclear_tmp_\(UUID().uuidString)_\(dstStd.lastPathComponent)")
+        defer { try? fm.removeItem(at: tmpURL) }
+        try fm.copyItem(at: srcStd, to: tmpURL)
+        if fm.fileExists(atPath: dstStd.path) {
+            _ = try fm.replaceItemAt(dstStd, withItemAt: tmpURL)
+        } else {
+            try fm.moveItem(at: tmpURL, to: dstStd)
         }
     }
 

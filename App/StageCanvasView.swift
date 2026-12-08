@@ -41,7 +41,7 @@ final class StageCanvasNSView: NSView {
         case vertex(Int)
         case edge(Int)
     }
-    private var selectedRegionIndex: Int? = nil
+    var selectedRegionIndex: Int? = nil
     var hasSelectedRegion: Bool {
         if let idx = selectedRegionIndex { return idx >= 0 && idx < protectedRegions.count }
         return false
@@ -254,6 +254,7 @@ final class StageCanvasNSView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.clip(to: bounds)
@@ -381,7 +382,7 @@ final class StageCanvasNSView: NSView {
                 ctx.stroke(hRect)
             }
 
-            let pctTag = String(format: "裁切 %d%% × %d%%", Int((crop.w * 100).rounded()), Int((crop.h * 100).rounded())) as NSString
+            let pctTag = String(format: L10n.t("裁切 %d%% × %d%%", "Crop %d%% × %d%%"), Int((crop.w * 100).rounded()), Int((crop.h * 100).rounded())) as NSString
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
                 .foregroundColor: NSColor.white
@@ -411,6 +412,7 @@ final class StageCanvasNSView: NSView {
             ctx.setLineDash(phase: 0, lengths: [5, 3])
             ctx.stroke(rr)
             ctx.restoreGState()
+        }
         }
     }
 

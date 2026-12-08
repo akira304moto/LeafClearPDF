@@ -36,6 +36,7 @@ final class StudioSidebarNSView: LeafFlippedView {
     private var lastThumbCacheCount: Int = -1
     private var lastThumbImagesCount: Int = -1
     private var lastThumbOptionsRev: Int = -1
+    private var lastFilterSig: String = ""
 
     // Read-only bookmarks pane
     private let bmScroll = NSScrollView()
@@ -446,21 +447,26 @@ final class StudioSidebarNSView: LeafFlippedView {
         thumbsContainer.isHidden = (vm.sidebarTab != .thumbs)
         bookmarksContainer.isHidden = (vm.sidebarTab != .bookmarks)
 
+        let isBatchHere = vm.isBatchAnalyzingCurrentDoc
         analyzeBtn.isEnabled = hasDoc
-        analyzeBtn.titleText = vm.isBatchAnalyzing ? L10n.t("停止检测", "Stop") : L10n.t("图文检测", "Detect")
-        analyzeBtn.systemImageName = vm.isBatchAnalyzing ? "stop.circle" : "photo.on.rectangle"
-        analyzeBtn.tone = (vm.showFilterBar || vm.isBatchAnalyzing) ? .active : .secondary
+        analyzeBtn.titleText = isBatchHere ? L10n.t("停止检测", "Stop") : L10n.t("图文检测", "Detect")
+        analyzeBtn.systemImageName = isBatchHere ? "stop.circle" : "photo.on.rectangle"
+        analyzeBtn.tone = (vm.showFilterBar || isBatchHere) ? .active : .secondary
 
         jumpBtn.isEnabled = hasDoc
-        analyzeProgress.isHidden = !vm.isBatchAnalyzing
-        analyzeProgress.progress = vm.batchAnalyzeProgress
+        analyzeProgress.isHidden = !isBatchHere
+        analyzeProgress.progress = isBatchHere ? vm.batchAnalyzeProgress : 0
 
         filterRow.isHidden = !(vm.showFilterBar && vm.hasBatchAnalyzed)
-        filterSeg.options = [
-            (L10n.t("全部", "All"), .all),
-            (L10n.t("含图 \(vm.pagesWithImages.count)", "Img \(vm.pagesWithImages.count)"), .withImage),
-            (L10n.t("无图", "Text"), .noImage)
-        ]
+        let filterSig = "\(vm.pagesWithImages.count)|\(L10n.isChinese)"
+        if filterSig != lastFilterSig {
+            lastFilterSig = filterSig
+            filterSeg.options = [
+                (L10n.t("全部", "All"), .all),
+                (L10n.t("含图 \(vm.pagesWithImages.count)", "Img \(vm.pagesWithImages.count)"), .withImage),
+                (L10n.t("无图", "Text"), .noImage)
+            ]
+        }
         filterSeg.selectedValue = vm.thumbFilter
 
         if vm.sidebarTab == .thumbs {
@@ -513,14 +519,15 @@ final class StudioSidebarNSView: LeafFlippedView {
             }
         }
 
-        let needsCardUpdate = pagesChanged
+        let needsFullMetadataUpdate = pagesChanged
             || lastThumbCurrentPage != vm.currentPage
             || lastThumbSelectedPages != vm.selectedPages
-            || lastThumbCacheCount != vm.thumbnails.count
             || lastThumbImagesCount != vm.pagesWithImages.count
             || lastThumbOptionsRev != vm.optionsRevision
 
-        if needsCardUpdate {
+        let needsImageOnlyUpdate = !needsFullMetadataUpdate && (lastThumbCacheCount != vm.thumbnails.count)
+
+        if needsFullMetadataUpdate {
             lastThumbCurrentPage = vm.currentPage
             lastThumbSelectedPages = vm.selectedPages
             lastThumbCacheCount = vm.thumbnails.count
@@ -545,6 +552,13 @@ final class StudioSidebarNSView: LeafFlippedView {
                     hasOverride: hasOverride,
                     hasImage: hasImg
                 )
+            }
+        } else if needsImageOnlyUpdate {
+            lastThumbCacheCount = vm.thumbnails.count
+            for p in pages {
+                if let cg = vm.thumbnails[p], let card = thumbCardViews[p] {
+                    card.updateImageIfNeeded(cg)
+                }
             }
         }
 
@@ -619,20 +633,24 @@ final class StudioSidebarNSView: LeafFlippedView {
         if isEmpty { return }
 
         bmCountLabel.stringValue = L10n.t("共 \(vm.bookmarks.count) 条", "\(vm.bookmarks.count) items")
-        let sig = "\(vm.currentPage)|" + vm.bookmarks.map { "\($0.id):\($0.title):\($0.page):\($0.level)" }.joined(separator: ";")
-        guard sig != lastBookmarkSignature else { return }
-        lastBookmarkSignature = sig
-
-        for v in bmStack.arrangedSubviews {
-            bmStack.removeArrangedSubview(v)
-            v.removeFromSuperview()
-        }
-        for bm in vm.bookmarks {
-            let row = LeafReadOnlyBookmarkRow(bookmark: bm, isCurrentPage: bm.page == vm.currentPage) { [weak self] page in
-                self?.vm.goToPage(page)
+        let listSig = "\(vm.docInfo?.docId ?? "")|" + vm.bookmarks.map { "\($0.id):\($0.title):\($0.page):\($0.level)" }.joined(separator: ";")
+        if listSig != lastBookmarkSignature {
+            lastBookmarkSignature = listSig
+            for v in bmStack.arrangedSubviews {
+                bmStack.removeArrangedSubview(v)
+                v.removeFromSuperview()
             }
-            bmStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: bmStack.widthAnchor).isActive = true
+            for bm in vm.bookmarks {
+                let row = LeafReadOnlyBookmarkRow(bookmark: bm, isCurrentPage: bm.page == vm.currentPage) { [weak self] page in
+                    self?.vm.goToPage(page)
+                }
+                bmStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: bmStack.widthAnchor).isActive = true
+            }
+        } else {
+            for case let row as LeafReadOnlyBookmarkRow in bmStack.arrangedSubviews {
+                row.setCurrentPage(row.page == vm.currentPage)
+            }
         }
     }
 }
@@ -661,6 +679,12 @@ private final class LeafThumbnailCardView: LeafFlippedView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func updateImageIfNeeded(_ image: CGImage) {
+        guard self.cgImage !== image else { return }
+        self.cgImage = image
+        needsDisplay = true
+    }
 
     func configure(
         image: CGImage?,
@@ -844,41 +868,45 @@ private final class LeafThumbnailCardView: LeafFlippedView {
 // MARK: - LeafReadOnlyBookmarkRow
 
 private final class LeafReadOnlyBookmarkRow: LeafFlippedView {
-    private let page: Int
+    let page: Int
     private let onSelect: (Int) -> Void
+    private var isCurrentPageState: Bool
+    private let bar = LeafFlippedView()
+    private let titleLbl: NSTextField
+    private let pagePill = LeafFlippedView()
+    private let pageLbl: NSTextField
 
     init(bookmark: BookmarkItem, isCurrentPage: Bool, onSelect: @escaping (Int) -> Void) {
         self.page = bookmark.page
+        self.isCurrentPageState = isCurrentPage
         self.onSelect = onSelect
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        cornerRadius = LeafMetrics.radiusControl
-        fillColor = isCurrentPage ? LeafTheme.accentSoft : nil
-
-        let bar = LeafFlippedView()
-        bar.translatesAutoresizingMaskIntoConstraints = false
-        bar.cornerRadius = 1.25
-        bar.fillColor = isCurrentPage ? LeafTheme.accent : .clear
-
-        let titleLbl = LeafTheme.makeLabel(
+        self.titleLbl = LeafTheme.makeLabel(
             bookmark.title,
             size: LeafMetrics.fontBody,
             weight: isCurrentPage ? .semibold : .regular,
             color: isCurrentPage ? LeafTheme.accent : LeafTheme.textPrimary
         )
-        titleLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let pagePill = LeafFlippedView()
-        pagePill.translatesAutoresizingMaskIntoConstraints = false
-        pagePill.cornerRadius = 8
-        pagePill.fillColor = isCurrentPage ? LeafTheme.accentFill : LeafTheme.surfaceMuted
-        let pageLbl = LeafTheme.makeLabel(
+        self.pageLbl = LeafTheme.makeLabel(
             "P.\(bookmark.page)",
             size: LeafMetrics.fontMicro,
             weight: .medium,
             color: isCurrentPage ? .white : LeafTheme.textSecondary,
             monospacedDigits: true
         )
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        cornerRadius = LeafMetrics.radiusControl
+        fillColor = isCurrentPage ? LeafTheme.accentSoft : nil
+
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.cornerRadius = 1.25
+        bar.fillColor = isCurrentPage ? LeafTheme.accent : .clear
+
+        titleLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        pagePill.translatesAutoresizingMaskIntoConstraints = false
+        pagePill.cornerRadius = 8
+        pagePill.fillColor = isCurrentPage ? LeafTheme.accentFill : LeafTheme.surfaceMuted
         pagePill.addSubview(pageLbl)
         NSLayoutConstraint.activate([
             pageLbl.leadingAnchor.constraint(equalTo: pagePill.leadingAnchor, constant: 6),
@@ -906,6 +934,17 @@ private final class LeafReadOnlyBookmarkRow: LeafFlippedView {
             pagePill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             pagePill.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
+    }
+
+    func setCurrentPage(_ isCurrentPage: Bool) {
+        guard isCurrentPageState != isCurrentPage else { return }
+        isCurrentPageState = isCurrentPage
+        fillColor = isCurrentPage ? LeafTheme.accentSoft : nil
+        bar.fillColor = isCurrentPage ? LeafTheme.accent : .clear
+        titleLbl.font = NSFont.systemFont(ofSize: LeafMetrics.fontBody, weight: isCurrentPage ? .semibold : .regular)
+        titleLbl.textColor = isCurrentPage ? LeafTheme.accent : LeafTheme.textPrimary
+        pagePill.fillColor = isCurrentPage ? LeafTheme.accentFill : LeafTheme.surfaceMuted
+        pageLbl.textColor = isCurrentPage ? .white : LeafTheme.textSecondary
     }
 
     required init?(coder: NSCoder) { fatalError() }

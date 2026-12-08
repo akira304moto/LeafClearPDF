@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 
 /// Native AppKit NSWindow with rock-solid window-wide file drag-and-drop (PDF + JSON config).
 final class LeafMainWindow: NSWindow, NSDraggingDestination {
@@ -312,12 +313,16 @@ final class NativeMainWindowController: NSWindowController, NSWindowDelegate {
             guard let self, self.window?.isKeyWindow == true else { return event }
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
-            // Control+Tab / Control+Shift+Tab: cycle document tabs (works globally, standard macOS behavior)
-            if event.keyCode == 48 && (mods == .control || mods == [.control, .shift]) {
+            // Control+Tab / Control+Shift+Tab or ⌘⌥← / ⌘⌥→: cycle document tabs
+            if (event.keyCode == 48 && (mods == .control || mods == [.control, .shift]))
+                || ((event.keyCode == 123 || event.keyCode == 124) && mods == [.command, .option]) {
                 if Thread.isMainThread {
+                    let delta: Int = (event.keyCode == 48)
+                        ? (mods.contains(.shift) ? -1 : 1)
+                        : (event.keyCode == 123 ? -1 : 1)
                     let handled = MainActor.assumeIsolated { () -> Bool in
                         guard self.viewModel.sessions.count > 1 else { return false }
-                        self.viewModel.switchSessionByOffset(mods.contains(.shift) ? -1 : 1)
+                        self.viewModel.switchSessionByOffset(delta)
                         return true
                     }
                     if handled { return nil }
@@ -763,6 +768,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+signal(SIGPIPE, SIG_IGN)
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 let delegate = AppDelegate()

@@ -4,7 +4,7 @@ import Combine
 /// Pure AppKit View 1: 扫描优化三栏工作台
 /// 左栏：StudioSidebarNSView ｜ 零抖动屏幕坐标分割线 ｜ 中栏：StageCanvasNSView + 38pt 底栏 ｜ 右栏：StudioInspectorNSView
 @MainActor
-final class StudioNSView: LeafFlippedView {
+final class StudioNSView: LeafFlippedView, NSPopoverDelegate {
     private let vm: AppViewModel
     private var cancellables = Set<AnyCancellable>()
     private var syncPending = false
@@ -35,6 +35,9 @@ final class StudioNSView: LeafFlippedView {
 
     private var lastSyncedZoom: CGFloat = 1.0
     private var lastSyncedPan: CGSize = .zero
+    private var lastSyncedDocId: String? = nil
+    private var lastSyncedPage: Int = 0
+    private var lastSyncedJumperSig = ""
 
     init(vm: AppViewModel) {
         self.vm = vm
@@ -294,6 +297,7 @@ final class StudioNSView: LeafFlippedView {
         }
         let pop = NSPopover()
         pop.behavior = .transient
+        pop.delegate = self
         let vc = NSViewController()
         let root = LeafFlippedView()
         root.translatesAutoresizingMaskIntoConstraints = false
@@ -370,6 +374,12 @@ final class StudioNSView: LeafFlippedView {
         }
 
         // Sync canvas
+        let docId = vm.docInfo?.docId
+        if lastSyncedDocId != docId || lastSyncedPage != vm.currentPage {
+            lastSyncedDocId = docId
+            lastSyncedPage = vm.currentPage
+            canvasView.selectedRegionIndex = nil
+        }
         let imgChanged = (canvasView.cgImage !== vm.previewImage)
         let cropChanged = (canvasView.cropRect != vm.activeOptions.crop)
         let regChanged = (canvasView.protectedRegions != vm.activeOptions.protectedRegions)
@@ -411,32 +421,36 @@ final class StudioNSView: LeafFlippedView {
         // Bottom bar
         let total = vm.docInfo?.pageCount ?? 0
         pageJumperCapsule.containerActive = vm.showJumpPopover
-        pageJumperCapsule.items = [
-            LeafCapsuleSegmentItem(
-                systemImage: "chevron.left",
-                isEnabled: vm.currentPage > 1,
-                fixedWidth: 26,
-                toolTip: L10n.t("上一页 (← / ↑)", "Previous Page (← / ↑)")
-            ) { [weak self] in self?.vm.stepPage(-1) },
-            LeafCapsuleSegmentItem(
-                title: "\(vm.currentPage) / \(total)",
-                isActive: vm.showJumpPopover,
-                isEnabled: hasDoc,
-                fixedWidth: 64,
-                toolTip: L10n.t("点击跳转到指定页码 (⌘G)", "Jump to page (⌘G)")
-            ) { [weak self] in
-                guard let self else { return }
-                self.vm.jumpText = "\(self.vm.currentPage)"
-                self.vm.showJumpPopover = true
-                self.showBottomJumpPopover()
-            },
-            LeafCapsuleSegmentItem(
-                systemImage: "chevron.right",
-                isEnabled: vm.currentPage < total,
-                fixedWidth: 26,
-                toolTip: L10n.t("下一页 (→ / ↓)", "Next Page (→ / ↓)")
-            ) { [weak self] in self?.vm.stepPage(1) }
-        ]
+        let jumperSig = "\(hasDoc)|\(vm.currentPage)|\(total)|\(vm.showJumpPopover)|\(L10n.isChinese)"
+        if jumperSig != lastSyncedJumperSig {
+            lastSyncedJumperSig = jumperSig
+            pageJumperCapsule.items = [
+                LeafCapsuleSegmentItem(
+                    systemImage: "chevron.left",
+                    isEnabled: vm.currentPage > 1,
+                    fixedWidth: 26,
+                    toolTip: L10n.t("上一页 (← / ↑)", "Previous Page (← / ↑)")
+                ) { [weak self] in self?.vm.stepPage(-1) },
+                LeafCapsuleSegmentItem(
+                    title: "\(vm.currentPage) / \(total)",
+                    isActive: vm.showJumpPopover,
+                    isEnabled: hasDoc,
+                    fixedWidth: 64,
+                    toolTip: L10n.t("点击跳转到指定页码 (⌘G)", "Jump to page (⌘G)")
+                ) { [weak self] in
+                    guard let self else { return }
+                    self.vm.jumpText = "\(self.vm.currentPage)"
+                    self.vm.showJumpPopover = true
+                    self.showBottomJumpPopover()
+                },
+                LeafCapsuleSegmentItem(
+                    systemImage: "chevron.right",
+                    isEnabled: vm.currentPage < total,
+                    fixedWidth: 26,
+                    toolTip: L10n.t("下一页 (→ / ↓)", "Next Page (→ / ↓)")
+                ) { [weak self] in self?.vm.stepPage(1) }
+            ]
+        }
 
         if vm.showJumpPopover && (bottomJumpPopover?.isShown != true) && window != nil {
             showBottomJumpPopover()
@@ -452,6 +466,15 @@ final class StudioNSView: LeafFlippedView {
         compareBtn.isEnabled = hasDoc
         compareBtn.isComparing = vm.compareOriginal
         dimLabel.stringValue = vm.currentPageNativeDimText
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if (notification.object as? NSPopover) === bottomJumpPopover {
+            bottomJumpPopover = nil
+            if vm.showJumpPopover {
+                vm.showJumpPopover = false
+            }
+        }
     }
 }
 

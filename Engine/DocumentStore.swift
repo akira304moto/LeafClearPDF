@@ -109,7 +109,9 @@ final class DocumentStore {
     }
 
     func bookmarks(for docId: String) -> [BookmarkItem] {
-        entry(for: docId)?.bookmarks ?? []
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[docId]?.bookmarks ?? []
     }
 
     func setBookmarks(_ items: [BookmarkItem], for docId: String) {
@@ -334,10 +336,10 @@ final class DocumentStore {
 
     /// Analyzes a single page for skew angle and illustration/image regions (returned in normalized 0..1 coordinates).
     /// Unified native-scale analysis (matching v35.html RD) across both single-page and batch detection.
-    func analyzePage(docId: String, page: Int, useANE: Bool = false) -> PageAnalysisResult? {
+    func analyzePage(docId: String, page: Int, useANE: Bool = false, includeSkew: Bool = true) -> PageAnalysisResult? {
         guard let entry = entry(for: docId),
               let localDoc = CGPDFDocument(entry.url as CFURL) else { return nil }
-        return analyzePage(cgDoc: localDoc, page: page, useANE: useANE, includeSkew: true)
+        return analyzePage(cgDoc: localDoc, page: page, useANE: useANE, includeSkew: includeSkew)
     }
 
     private func analyzePage(cgDoc: CGPDFDocument, page: Int, useANE: Bool = false, includeSkew: Bool = true) -> PageAnalysisResult? {
@@ -448,7 +450,8 @@ final class DocumentStore {
             group.enter()
             queue.async {
                 defer { group.leave() }
-                guard let workerDoc = CGPDFDocument(url as CFURL) else { return }
+                var workerDoc: CGPDFDocument? = CGPDFDocument(url as CFURL)
+                var pagesSinceRecycle = 0
                 while true {
                     if cancelToken?.isCancelled == true { break }
                     rLock.lock()
@@ -460,7 +463,13 @@ final class DocumentStore {
                     nextPage += 1
                     rLock.unlock()
                     autoreleasepool {
-                        let analysis = self.analyzePage(cgDoc: workerDoc, page: p, useANE: useANE, includeSkew: false)
+                        if pagesSinceRecycle >= 16 {
+                            workerDoc = CGPDFDocument(url as CFURL)
+                            pagesSinceRecycle = 0
+                        }
+                        guard let docRef = workerDoc else { return }
+                        pagesSinceRecycle += 1
+                        let analysis = self.analyzePage(cgDoc: docRef, page: p, useANE: useANE, includeSkew: false)
                         rLock.lock()
                         if let boxes = analysis?.regions, !boxes.isEmpty {
                             result[p] = boxes.map { NormalizedRect(x: $0.x, y: $0.y, w: $0.w, h: $0.h) }
@@ -471,6 +480,7 @@ final class DocumentStore {
                         progress?(done, total)
                     }
                 }
+                workerDoc = nil
             }
         }
         group.wait()

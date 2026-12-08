@@ -12,11 +12,17 @@ extension AppViewModel {
         }
     }
 
+    func primarySelectedBookmarkIndex(preferLast: Bool = false) -> Int? {
+        guard !selectedBookmarkIDs.isEmpty else { return nil }
+        return preferLast
+            ? bookmarks.lastIndex(where: { selectedBookmarkIDs.contains($0.id) })
+            : bookmarks.firstIndex(where: { selectedBookmarkIDs.contains($0.id) })
+    }
+
     func moveBookmarkSelection(delta: Int) {
         guard !bookmarks.isEmpty else { return }
         let curIdx: Int
-        if let firstSel = selectedBookmarkIDs.first,
-           let idx = bookmarks.firstIndex(where: { $0.id == firstSel }) {
+        if let idx = primarySelectedBookmarkIndex(preferLast: delta > 0) {
             curIdx = idx
         } else {
             curIdx = delta > 0 ? -1 : bookmarks.count
@@ -31,8 +37,8 @@ extension AppViewModel {
     }
 
     func beginEditingSelectedBookmark() {
-        guard let firstSel = selectedBookmarkIDs.first,
-              let bm = bookmarks.first(where: { $0.id == firstSel }) else { return }
+        guard let idx = primarySelectedBookmarkIndex() else { return }
+        let bm = bookmarks[idx]
         editingBookmarkTitle = bm.title
         editingBookmarkPage = "\(bm.page)"
         editingBookmarkID = bm.id
@@ -41,7 +47,7 @@ extension AppViewModel {
     func addBookmarkAtCurrentPage() {
         pushUndoSnapshot()
         let item = BookmarkItem(id: "bm_\(UUID().uuidString.prefix(8))", title: L10n.t("第 \(currentPage) 页", "Page \(currentPage)"), page: currentPage, level: 0)
-        if let firstSel = selectedBookmarkIDs.first, let idx = bookmarks.firstIndex(where: { $0.id == firstSel }) {
+        if let idx = primarySelectedBookmarkIndex() {
             bookmarks.insert(item, at: idx + 1)
         } else {
             bookmarks.append(item)
@@ -100,8 +106,12 @@ extension AppViewModel {
             }
         }
         let removed = bookmarks.count - keep.count
+        let remainingIDs = Set(keep.map(\.id))
         bookmarks = keep
         selectedBookmarkIDs.removeAll()
+        if let eid = editingBookmarkID, !remainingIDs.contains(eid) {
+            editingBookmarkID = nil
+        }
         syncBookmarksToStore()
         showToast(L10n.t("已删除 \(removed) 条书签", "Deleted \(removed) bookmarks"), kind: .info)
     }
@@ -113,6 +123,9 @@ extension AppViewModel {
         let removedIDs = Set(bookmarks[range].map(\.id))
         bookmarks.removeSubrange(range)
         selectedBookmarkIDs.subtract(removedIDs)
+        if let eid = editingBookmarkID, removedIDs.contains(eid) {
+            editingBookmarkID = nil
+        }
         syncBookmarksToStore()
     }
 

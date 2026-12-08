@@ -180,28 +180,45 @@ enum RegionDetector {
         var out: [DetectedRegion] = []
         let minA = Double(sn) * 0.004
 
-        // 4. Component filtering & refinement
+        // 4. Component filtering & refinement (precompute component bboxes in 1 pass)
+        var cMinX = [Int](repeating: sw, count: L.n + 1)
+        var cMaxX = [Int](repeating: -1, count: L.n + 1)
+        var cMinY = [Int](repeating: sh, count: L.n + 1)
+        var cMaxY = [Int](repeating: -1, count: L.n + 1)
+        if L.n > 0 {
+            for y in 0..<sh {
+                let rowOff = y * sw
+                for x in 0..<sw {
+                    let c = Int(L.lab[rowOff + x])
+                    if c == 0 { continue }
+                    if x < cMinX[c] { cMinX[c] = x }
+                    if x > cMaxX[c] { cMaxX[c] = x }
+                    if y < cMinY[c] { cMinY[c] = y }
+                    if y > cMaxY[c] { cMaxY[c] = y }
+                }
+            }
+        }
+
         for c in 1...max(1, L.n) {
             if c > L.n { break }
             if Double(L.area[c]) < minA { continue }
-            var x0 = sw, y0 = sh, x1 = -1, y1 = -1, dk = 0
+            let x0 = cMinX[c], y0 = cMinY[c], x1 = cMaxX[c], y1 = cMaxY[c]
+            guard x1 >= x0, y1 >= y0 else { continue }
+            var dk = 0
             var rowC = [Int](repeating: 0, count: sh)
             var colC = [Int](repeating: 0, count: sw)
             var rowN = [UInt8](repeating: 0, count: sh)
             var colN = [UInt8](repeating: 0, count: sw)
             let c32 = Int32(c)
-            for y in 0..<sh {
+            for y in y0...y1 {
                 let rowOff = y * sw
-                for x in 0..<sw {
+                for x in x0...x1 {
                     if L.lab[rowOff + x] == c32 {
                         rowC[y] += 1; colC[x] += 1
-                        if x < x0 { x0 = x }; if x > x1 { x1 = x }
-                        if y < y0 { y0 = y }; if y > y1 { y1 = y }
                         if N[rowOff + x] != 0 { dk += 1; rowN[y] = 1; colN[x] = 1 }
                     }
                 }
             }
-            guard x1 >= x0, y1 >= y0 else { continue }
             let area = L.area[c]
             let dens = Double(dk) / Double(area)
 
@@ -356,9 +373,14 @@ enum RegionDetector {
                     }
                 }
                 var grp: [Int: [(Int, Int, Int, Int)]] = [:]
-                for k in 0..<el.count { grp[find(k), default: []].append(el[k]) }
-                for gList in grp.values {
-                    if gList.count < 3 { continue }
+                var grpOrder: [Int] = []
+                for k in 0..<el.count {
+                    let r = find(k)
+                    if grp[r] == nil { grpOrder.append(r) }
+                    grp[r, default: []].append(el[k])
+                }
+                for r in grpOrder {
+                    guard let gList = grp[r], gList.count >= 3 else { continue }
                     let gx0 = Double(gList.map { $0.0 }.min()! * st)
                     let gy0 = Double(gList.map { $0.1 }.min()! * st)
                     let gx1 = Double((gList.map { $0.2 }.max()! + 1) * st)
@@ -1086,6 +1108,8 @@ enum RegionDetector {
             groups[k, default: []].append(rs[i])
         }
 
+        var cachedScatter: (L: LabelResult, bx: [Int], by: [Int], bX: [Int], bY: [Int])? = nil
+
         var res: [DetectedRegion] = []
         for k in groupOrder {
             let gList = groups[k]!
@@ -1101,21 +1125,29 @@ enum RegionDetector {
             let rb = max(1, Int((Double(smn) * 0.005).rounded()))
             let EXT = Double(mn) * 0.14
             let MIN = Double(mn) * 0.04
-            let D = dil(N, sw, sh, rb)
-            let L = label(D, sw, sh, val: 1, conn8: true)
-            var bx = [Int](repeating: 1_000_000_000, count: L.n + 1)
-            var by = [Int](repeating: 1_000_000_000, count: L.n + 1)
-            var bX = [Int](repeating: -1, count: L.n + 1)
-            var bY = [Int](repeating: -1, count: L.n + 1)
-            for y in 0..<sh {
-                let rOff = y * sw
-                for x in 0..<sw {
-                    let c = Int(L.lab[rOff + x])
-                    if c == 0 { continue }
-                    if x < bx[c] { bx[c] = x }; if x > bX[c] { bX[c] = x }
-                    if y < by[c] { by[c] = y }; if y > bY[c] { bY[c] = y }
+            if cachedScatter == nil {
+                let D = dil(N, sw, sh, rb)
+                let L = label(D, sw, sh, val: 1, conn8: true)
+                var bx = [Int](repeating: 1_000_000_000, count: L.n + 1)
+                var by = [Int](repeating: 1_000_000_000, count: L.n + 1)
+                var bX = [Int](repeating: -1, count: L.n + 1)
+                var bY = [Int](repeating: -1, count: L.n + 1)
+                for y in 0..<sh {
+                    let rOff = y * sw
+                    for x in 0..<sw {
+                        let c = Int(L.lab[rOff + x])
+                        if c == 0 { continue }
+                        if x < bx[c] { bx[c] = x }; if x > bX[c] { bX[c] = x }
+                        if y < by[c] { by[c] = y }; if y > bY[c] { bY[c] = y }
+                    }
                 }
+                cachedScatter = (L, bx, by, bX, bY)
             }
+            let L = cachedScatter!.L
+            let bx = cachedScatter!.bx
+            let by = cachedScatter!.by
+            let bX = cachedScatter!.bX
+            let bY = cachedScatter!.bY
             var used = [UInt8](repeating: 0, count: L.n + 1)
 
             func textLike(_ ax: Int, _ ay: Int, _ cx: Int, _ cy: Int) -> Bool {

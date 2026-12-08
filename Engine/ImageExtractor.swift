@@ -66,194 +66,199 @@ enum ImageExtractor {
         var wasCancelled = false
         var seenStreams = Set<UInt>()
 
-        // Preserve exact page/image order while allowing multi-core parallel PNG encoding
+        // Stream raw/1-bit PNG encodings onto bounded worker threads immediately so large books
+        // never hold hundreds of uncompressed raw buffers in RAM while keeping deterministic order.
+        let resultsLock = NSLock()
         var orderedResults: [ExtractedImageItem?] = []
-        var pngJobs: [RawPNGJob] = []
+        let maxWorkers = max(1, min(ProcessInfo.processInfo.activeProcessorCount, 8))
+        let pngSem = DispatchSemaphore(value: maxWorkers)
+        let pngGroup = DispatchGroup()
+        let pngQueue = DispatchQueue(label: "com.local.LeafClearPDF.pngextract", qos: .userInitiated, attributes: .concurrent)
 
         for pageIdx in 1...max(1, pageCount) {
             if cancelCheck?() == true {
                 if orderedResults.isEmpty {
+                    pngGroup.wait()
                     throw NSError(domain: "LeafClearPDF", code: 999, userInfo: [NSLocalizedDescriptionKey: "已取消提取"])
                 }
                 wasCancelled = true
                 break
             }
             progress?(pageIdx, pageCount, "正在扫描第 \(pageIdx)/\(pageCount) 页…")
-            guard let page = doc.page(at: pageIdx),
-                  let pageDict = page.dictionary else { continue }
+            autoreleasepool {
+                guard let page = doc.page(at: pageIdx),
+                      let pageDict = page.dictionary else { return }
 
-            var imgIndexOnPage = 0
+                var imgIndexOnPage = 0
 
-            func extractImageStream(_ stream: CGPDFStreamRef, forcedMask: Bool = false) {
-                if cancelCheck?() == true {
-                    wasCancelled = true
-                    return
-                }
-                let ptrKey = unsafeBitCast(stream, to: UInt.self)
-                if seenStreams.contains(ptrKey) { return }
-                seenStreams.insert(ptrKey)
-
-                guard let sDict = CGPDFStreamGetDictionary(stream) else { return }
-
-                var wInt: CGPDFInteger = 0
-                var hInt: CGPDFInteger = 0
-                CGPDFDictionaryGetInteger(sDict, "Width", &wInt)
-                CGPDFDictionaryGetInteger(sDict, "Height", &hInt)
-                guard wInt > 0, hInt > 0 else { return }
-
-                var isMaskFlag: CGPDFBoolean = 0
-                let isImageMask = forcedMask || (CGPDFDictionaryGetBoolean(sDict, "ImageMask", &isMaskFlag) && isMaskFlag != 0)
-                var bpcInt: CGPDFInteger = isImageMask ? 1 : 8
-                CGPDFDictionaryGetInteger(sDict, "BitsPerComponent", &bpcInt)
-                let bpc = isImageMask ? 1 : max(1, Int(bpcInt))
-                let is1BitMono = isImageMask || bpc == 1
-
-                if minSize > 0 && min(wInt, hInt) < minSize {
-                    skippedSmall += 1
-                } else {
-                    var format = CGPDFDataFormat.raw
-                    if let cfData = CGPDFStreamCopyData(stream, &format) {
-                        let data = cfData as Data
-                        imgIndexOnPage += 1
-                        let baseName = String(format: "p%04d_img%02d_%dx%d", pageIdx, imgIndexOnPage, Int(wInt), Int(hInt))
-
-                        switch format {
-                        case .jpegEncoded:
-                            let fname = "\(baseName).jpg"
-                            let outURL = outputDir.appendingPathComponent(fname)
-                            if (try? data.write(to: outURL)) != nil {
-                                orderedResults.append(ExtractedImageItem(name: fname, path: outURL.path, format: "JPG", width: Int(wInt), height: Int(hInt), bytes: data.count, isMono: false))
-                            }
-                        case .JPEG2000:
-                            let fname = "\(baseName).jp2"
-                            let outURL = outputDir.appendingPathComponent(fname)
-                            if (try? data.write(to: outURL)) != nil {
-                                orderedResults.append(ExtractedImageItem(name: fname, path: outURL.path, format: "JP2", width: Int(wInt), height: Int(hInt), bytes: data.count, isMono: false))
-                            }
-                        case .raw:
-                            let slotIdx = orderedResults.count
-                            orderedResults.append(nil)
-                            let fname = "\(baseName).png"
-                            let outURL = outputDir.appendingPathComponent(fname)
-                            let (csName, palette, invert1Bit) = Self.parseRawStreamMeta(dict: sDict)
-                            pngJobs.append(RawPNGJob(
-                                index: slotIdx,
-                                fname: fname,
-                                outURL: outURL,
-                                data: data,
-                                width: Int(wInt),
-                                height: Int(hInt),
-                                bpc: bpc,
-                                csName: csName,
-                                palette: palette,
-                                invert1Bit: invert1Bit,
-                                isImageMask: isImageMask,
-                                is1BitMono: is1BitMono && palette == nil
-                            ))
-                        @unknown default:
-                            break
-                        }
-                    }
-                }
-
-                // Recursively extract attached /Mask and /SMask image streams (e.g. IA 1-bit text masks)
-                var maskStream: CGPDFStreamRef?
-                if CGPDFDictionaryGetStream(sDict, "Mask", &maskStream), let maskStream {
-                    extractImageStream(maskStream, forcedMask: true)
-                }
-                var smaskStream: CGPDFStreamRef?
-                if CGPDFDictionaryGetStream(sDict, "SMask", &smaskStream), let smaskStream {
-                    extractImageStream(smaskStream, forcedMask: false)
-                }
-            }
-
-            func scanResources(_ dict: CGPDFDictionaryRef, depth: Int) {
-                guard depth < 8 else { return }
-                var resObj: CGPDFObjectRef?
-                guard CGPDFDictionaryGetObject(dict, "Resources", &resObj),
-                      let resObj,
-                      CGPDFObjectGetType(resObj) == .dictionary else { return }
-                var resDict: CGPDFDictionaryRef?
-                guard CGPDFObjectGetValue(resObj, .dictionary, &resDict), let resDict else { return }
-
-                var xobjDict: CGPDFDictionaryRef?
-                guard CGPDFDictionaryGetDictionary(resDict, "XObject", &xobjDict), let xobjDict else { return }
-
-                final class ContextBox {
-                    var streams: [(String, CGPDFStreamRef)] = []
-                }
-                let box = ContextBox()
-                let ptr = Unmanaged.passUnretained(box).toOpaque()
-
-                CGPDFDictionaryApplyFunction(xobjDict, { key, value, info in
-                    guard let info else { return }
-                    let ctx = Unmanaged<ContextBox>.fromOpaque(info).takeUnretainedValue()
-                    if CGPDFObjectGetType(value) == .stream {
-                        var stream: CGPDFStreamRef?
-                        if CGPDFObjectGetValue(value, .stream, &stream), let stream {
-                            ctx.streams.append((String(cString: key), stream))
-                        }
-                    }
-                }, ptr)
-
-                for (_, stream) in box.streams {
+                func extractImageStream(_ stream: CGPDFStreamRef, forcedMask: Bool = false) {
                     if cancelCheck?() == true {
                         wasCancelled = true
                         return
                     }
-                    guard let sDict = CGPDFStreamGetDictionary(stream) else { continue }
-                    var subtype: UnsafePointer<Int8>?
-                    guard CGPDFDictionaryGetName(sDict, "Subtype", &subtype), let subtype else { continue }
-                    let subtypeStr = String(cString: subtype)
+                    let ptrKey = unsafeBitCast(stream, to: UInt.self)
+                    if seenStreams.contains(ptrKey) { return }
+                    seenStreams.insert(ptrKey)
 
-                    if subtypeStr == "Form" {
-                        scanResources(sDict, depth: depth + 1)
-                        continue
+                    guard let sDict = CGPDFStreamGetDictionary(stream) else { return }
+
+                    var wInt: CGPDFInteger = 0
+                    var hInt: CGPDFInteger = 0
+                    CGPDFDictionaryGetInteger(sDict, "Width", &wInt)
+                    CGPDFDictionaryGetInteger(sDict, "Height", &hInt)
+                    guard wInt > 0, hInt > 0 else { return }
+
+                    var isMaskFlag: CGPDFBoolean = 0
+                    let isImageMask = forcedMask || (CGPDFDictionaryGetBoolean(sDict, "ImageMask", &isMaskFlag) && isMaskFlag != 0)
+                    var bpcInt: CGPDFInteger = isImageMask ? 1 : 8
+                    CGPDFDictionaryGetInteger(sDict, "BitsPerComponent", &bpcInt)
+                    let bpc = isImageMask ? 1 : max(1, Int(bpcInt))
+                    let is1BitMono = isImageMask || bpc == 1
+
+                    if minSize > 0 && min(wInt, hInt) < minSize {
+                        skippedSmall += 1
+                    } else {
+                        var format = CGPDFDataFormat.raw
+                        if let cfData = CGPDFStreamCopyData(stream, &format) {
+                            let data = cfData as Data
+                            imgIndexOnPage += 1
+                            let baseName = String(format: "p%04d_img%02d_%dx%d", pageIdx, imgIndexOnPage, Int(wInt), Int(hInt))
+
+                            switch format {
+                            case .jpegEncoded:
+                                let fname = "\(baseName).jpg"
+                                let outURL = outputDir.appendingPathComponent(fname)
+                                if (try? data.write(to: outURL)) != nil {
+                                    resultsLock.lock()
+                                    orderedResults.append(ExtractedImageItem(name: fname, path: outURL.path, format: "JPG", width: Int(wInt), height: Int(hInt), bytes: data.count, isMono: false))
+                                    resultsLock.unlock()
+                                }
+                            case .JPEG2000:
+                                let fname = "\(baseName).jp2"
+                                let outURL = outputDir.appendingPathComponent(fname)
+                                if (try? data.write(to: outURL)) != nil {
+                                    resultsLock.lock()
+                                    orderedResults.append(ExtractedImageItem(name: fname, path: outURL.path, format: "JP2", width: Int(wInt), height: Int(hInt), bytes: data.count, isMono: false))
+                                    resultsLock.unlock()
+                                }
+                            case .raw:
+                                resultsLock.lock()
+                                let slotIdx = orderedResults.count
+                                orderedResults.append(nil)
+                                resultsLock.unlock()
+                                let fname = "\(baseName).png"
+                                let outURL = outputDir.appendingPathComponent(fname)
+                                let (csName, palette, invert1Bit) = Self.parseRawStreamMeta(dict: sDict)
+                                let job = RawPNGJob(
+                                    index: slotIdx,
+                                    fname: fname,
+                                    outURL: outURL,
+                                    data: data,
+                                    width: Int(wInt),
+                                    height: Int(hInt),
+                                    bpc: bpc,
+                                    csName: csName,
+                                    palette: palette,
+                                    invert1Bit: invert1Bit,
+                                    isImageMask: isImageMask,
+                                    is1BitMono: is1BitMono && palette == nil
+                                )
+                                pngSem.wait()
+                                pngGroup.enter()
+                                pngQueue.async {
+                                    defer { pngSem.signal(); pngGroup.leave() }
+                                    autoreleasepool {
+                                        if let png = Self.encodeRawJobToPNG(job), (try? png.write(to: job.outURL)) != nil {
+                                            let item = ExtractedImageItem(
+                                                name: job.fname,
+                                                path: job.outURL.path,
+                                                format: "PNG",
+                                                width: job.width,
+                                                height: job.height,
+                                                bytes: png.count,
+                                                isMono: job.is1BitMono
+                                            )
+                                            resultsLock.lock()
+                                            orderedResults[job.index] = item
+                                            resultsLock.unlock()
+                                        }
+                                    }
+                                }
+                            @unknown default:
+                                break
+                            }
+                        }
                     }
-                    guard subtypeStr == "Image" else { continue }
-                    extractImageStream(stream, forcedMask: false)
-                }
-            }
 
-            scanResources(pageDict, depth: 0)
+                    // Recursively extract attached /Mask and /SMask image streams (e.g. IA 1-bit text masks)
+                    var maskStream: CGPDFStreamRef?
+                    if CGPDFDictionaryGetStream(sDict, "Mask", &maskStream), let maskStream {
+                        extractImageStream(maskStream, forcedMask: true)
+                    }
+                    var smaskStream: CGPDFStreamRef?
+                    if CGPDFDictionaryGetStream(sDict, "SMask", &smaskStream), let smaskStream {
+                        extractImageStream(smaskStream, forcedMask: false)
+                    }
+                }
+
+                func scanResources(_ dict: CGPDFDictionaryRef, depth: Int) {
+                    guard depth < 8 else { return }
+                    var resObj: CGPDFObjectRef?
+                    guard CGPDFDictionaryGetObject(dict, "Resources", &resObj),
+                          let resObj,
+                          CGPDFObjectGetType(resObj) == .dictionary else { return }
+                    var resDict: CGPDFDictionaryRef?
+                    guard CGPDFObjectGetValue(resObj, .dictionary, &resDict), let resDict else { return }
+
+                    var xobjDict: CGPDFDictionaryRef?
+                    guard CGPDFDictionaryGetDictionary(resDict, "XObject", &xobjDict), let xobjDict else { return }
+
+                    final class ContextBox {
+                        var streams: [(String, CGPDFStreamRef)] = []
+                    }
+                    let box = ContextBox()
+                    let ptr = Unmanaged.passUnretained(box).toOpaque()
+
+                    CGPDFDictionaryApplyFunction(xobjDict, { key, value, info in
+                        guard let info else { return }
+                        let ctx = Unmanaged<ContextBox>.fromOpaque(info).takeUnretainedValue()
+                        if CGPDFObjectGetType(value) == .stream {
+                            var stream: CGPDFStreamRef?
+                            if CGPDFObjectGetValue(value, .stream, &stream), let stream {
+                                ctx.streams.append((String(cString: key), stream))
+                            }
+                        }
+                    }, ptr)
+
+                    for (_, stream) in box.streams {
+                        if cancelCheck?() == true {
+                            wasCancelled = true
+                            return
+                        }
+                        guard let sDict = CGPDFStreamGetDictionary(stream) else { continue }
+                        var subtype: UnsafePointer<Int8>?
+                        guard CGPDFDictionaryGetName(sDict, "Subtype", &subtype), let subtype else { continue }
+                        let subtypeStr = String(cString: subtype)
+
+                        if subtypeStr == "Form" {
+                            scanResources(sDict, depth: depth + 1)
+                            continue
+                        }
+                        guard subtypeStr == "Image" else { continue }
+                        extractImageStream(stream, forcedMask: false)
+                    }
+                }
+
+                scanResources(pageDict, depth: 0)
+            }
             if wasCancelled { break }
         }
 
-        // Encode all raw/1-bit PNG streams concurrently across CPU cores (8x faster 1-bit native PNG)
-        if !pngJobs.isEmpty {
-            let lock = NSLock()
-            let maxWorkers = max(1, min(ProcessInfo.processInfo.activeProcessorCount, 8))
-            let sem = DispatchSemaphore(value: maxWorkers)
-            let group = DispatchGroup()
-            let queue = DispatchQueue(label: "com.local.LeafClearPDF.pngextract", qos: .userInitiated, attributes: .concurrent)
+        pngGroup.wait()
 
-            for job in pngJobs {
-                sem.wait()
-                group.enter()
-                queue.async {
-                    defer { sem.signal(); group.leave() }
-                    autoreleasepool {
-                        if let png = Self.encodeRawJobToPNG(job), (try? png.write(to: job.outURL)) != nil {
-                            let item = ExtractedImageItem(
-                                name: job.fname,
-                                path: job.outURL.path,
-                                format: "PNG",
-                                width: job.width,
-                                height: job.height,
-                                bytes: png.count,
-                                isMono: job.is1BitMono
-                            )
-                            lock.lock()
-                            orderedResults[job.index] = item
-                            lock.unlock()
-                        }
-                    }
-                }
-            }
-            group.wait()
-        }
-
+        resultsLock.lock()
         let items = orderedResults.compactMap { $0 }
+        resultsLock.unlock()
         var jpegCount = 0
         var jp2Count = 0
         var pngCount = 0
@@ -462,9 +467,19 @@ enum ImageExtractor {
             if flip {
                 var inv = [UInt8](repeating: 0, count: needed)
                 job.data.withUnsafeBytes { raw in
-                    guard let src = raw.bindMemory(to: UInt8.self).baseAddress else { return }
-                    for i in 0..<needed {
-                        inv[i] = ~src[i]
+                    inv.withUnsafeMutableBytes { dstRaw in
+                        guard let srcBase = raw.baseAddress, let dstBase = dstRaw.baseAddress else { return }
+                        var off = 0
+                        let limit64 = needed - 7
+                        while off < limit64 {
+                            let v = srcBase.loadUnaligned(fromByteOffset: off, as: UInt64.self)
+                            dstBase.storeBytes(of: ~v, toByteOffset: off, as: UInt64.self)
+                            off += 8
+                        }
+                        while off < needed {
+                            dstBase.storeBytes(of: ~srcBase.load(fromByteOffset: off, as: UInt8.self), toByteOffset: off, as: UInt8.self)
+                            off += 1
+                        }
                     }
                 }
                 packedData = Data(inv)
