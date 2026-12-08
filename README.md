@@ -1,4 +1,4 @@
-# LeafClear PDF
+# <img src="App/readme_icon.png" width="36" align="absmiddle" alt="LeafClear PDF"> LeafClear PDF
 
 English | [中文](README_ZH.md)
 
